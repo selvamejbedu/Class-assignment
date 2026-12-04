@@ -1,0 +1,1014 @@
+import ExcelJS from 'exceljs';
+import {
+  getNewClassLabel,
+  hasTransferNote,
+  isTransferStudent,
+  isTransferTag,
+  type ClassSheet,
+  type ConflictAlert,
+  type CrossTabRow,
+  type Gender,
+  type GradeAnalysis,
+  type NewClassStats,
+  type StudentRecord,
+} from '../types/classAssignment';
+
+/**
+ * Cleans cell text from Excel/Sheets copy-paste:
+ * Converts embedded newlines like "3-3\n차은우" -> "3-3 차은우" and collapses extra spaces.
+ */
+export function cleanCellText(raw: string): string {
+  return (raw ?? '')
+    .replace(/\r\n|\r|\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Parses raw TSV (Excel/Sheets copy-paste) or CSV text, properly preserving
+ * quoted multiline cells ("3-3\n차은우") so they stay in one cell and get cleaned.
+ */
+export function parseDelimitedRows(rawText: string): string[][] {
+  const text = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!text) return [];
+
+  const firstLine = text.split('\n')[0] || '';
+  const delimiter = firstLine.includes('\t') ? '\t' : ',';
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cleanCellText(cell));
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cleanCellText(cell));
+      if (row.some((c) => c.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+
+  row.push(cleanCellText(cell));
+  if (row.some((c) => c.length > 0)) {
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+function isGenderToken(val: string): boolean {
+  const v = (val || '').trim().toLowerCase();
+  return v === '남' || v === '여' || v === '남자' || v === '여자' || v === 'm' || v === 'f' || v === 'male' || v === 'female';
+}
+
+function detectGender(val: string): Gender {
+  const v = (val || '').trim().toLowerCase();
+  if (v === '여' || v === '여자' || v === 'f' || v === 'female' || v === '2') {
+    return '여';
+  }
+  return '남';
+}
+
+function isHeaderRow(cells: string[]): boolean {
+  const joined = cells.join(' ');
+  return (
+    (joined.includes('성명') || joined.includes('이름') || joined.includes('학생명') || joined.includes('학생')) &&
+    (joined.includes('번호') ||
+      joined.includes('성별') ||
+      joined.includes('비고') ||
+      joined.includes('전화') ||
+      joined.includes('주소') ||
+      joined.includes('보호자') ||
+      joined.includes('동거'))
+  );
+}
+
+/**
+ * Maps pasted spreadsheet rows into StudentRecord objects.
+ * Primary supported layout (전주신동초 학급명부 표준 순서):
+ * [번호, 학생명, 주소(아파트), 번지(동/호), 동거학생, 보호자1, 전화번호, 보호자2, 전화번호, 비고, 배정참고사항, 분리요청 학생]
+ * Also supports legacy layouts with 성별 column.
+ */
+export function parsePastedStudents(
+  rawText: string,
+  currentClass: number,
+  availableTags: string[],
+  startNumber = 1,
+): { students: StudentRecord[]; cleanedLineBreaks: number } {
+  const cleanedLineBreaks = (rawText.match(/"[^"]*\n[^"]*"/g) || []).length;
+  const rows = parseDelimitedRows(rawText);
+  if (rows.length === 0) return { students: [], cleanedLineBreaks: 0 };
+
+  let dataRows = rows;
+  let header: string[] | null = null;
+  if (isHeaderRow(rows[0])) {
+    header = rows[0];
+    dataRows = rows.slice(1);
+  }
+
+  const findCol = (keywords: string[], excludeKeywords: string[] = []): number => {
+    if (!header) return -1;
+    return header.findIndex((h) => {
+      const normalized = h.replace(/\s+/g, '');
+      if (excludeKeywords.some((ex) => normalized.includes(ex))) return false;
+      return keywords.some((kw) => normalized.includes(kw));
+    });
+  };
+
+  const findAllCols = (keywords: string[]): number[] => {
+    if (!header) return [];
+    const indices: number[] = [];
+    header.forEach((h, idx) => {
+      const normalized = h.replace(/\s+/g, '');
+      if (keywords.some((kw) => normalized.includes(kw))) {
+        indices.push(idx);
+      }
+    });
+    return indices;
+  };
+
+  const colNum = findCol(['번호', '연번'], ['전화']);
+  const colName = findCol(['학생명', '성명', '이름'], ['동거', '분리', '담임', '보호자']);
+  const colGender = findCol(['성별', '남/여']);
+  const colAddressApt = findCol(['주소(아파트)', '아파트', '집주소', '주소'], ['번지', '동/호', '상세']);
+  const colAddressDetail = findCol(['번지', '동/호', '동호', '상세주소']);
+  const colCohabiting = findCol(['동거학생', '동거', '형제']);
+
+  const guardianCols = findAllCols(['보호자']);
+  const colGuardian1 = findCol(['보호자1']) >= 0 ? findCol(['보호자1']) : (guardianCols[0] ?? -1);
+  const colGuardian2 = findCol(['보호자2']) >= 0 ? findCol(['보호자2']) : (guardianCols[1] ?? -1);
+
+  const phoneCols = findAllCols(['전화번호', '전화', '연락처', '휴대폰']);
+  const colGuardian1Phone = phoneCols[0] ?? -1;
+  const colGuardian2Phone = phoneCols[1] ?? -1;
+
+  const colNote = findCol(['비고', '메모', '특이사항']);
+  const colTags = findCol(['배정참고', '참고사항', '참고', '배정', '특기', '유형']);
+  const colSep = findCol(['분리요청', '분리', '교우']);
+
+  const students: StudentRecord[] = [];
+  const now = Date.now();
+
+  dataRows.forEach((cols, idx) => {
+    let studentNumber = startNumber + idx;
+    let name = '';
+    let gender: Gender = '남';
+    let addressApt = '';
+    let addressDetail = '';
+    let cohabitingStudent = '';
+    let guardian1 = '';
+    let guardian1Phone = '';
+    let guardian2 = '';
+    let guardian2Phone = '';
+    let rawTags = '';
+    let rawSep = '';
+    let note = '';
+
+    if (header && colName >= 0) {
+      if (colNum >= 0 && /^\d+$/.test(cols[colNum] || '')) {
+        studentNumber = parseInt(cols[colNum], 10);
+      }
+      name = cols[colName] || '';
+      if (colGender >= 0) gender = detectGender(cols[colGender] || '');
+      if (colAddressApt >= 0) addressApt = cols[colAddressApt] || '';
+      if (colAddressDetail >= 0) addressDetail = cols[colAddressDetail] || '';
+      if (colCohabiting >= 0) cohabitingStudent = cols[colCohabiting] || '';
+      if (colGuardian1 >= 0) guardian1 = cols[colGuardian1] || '';
+      if (colGuardian1Phone >= 0) guardian1Phone = cols[colGuardian1Phone] || '';
+      if (colGuardian2 >= 0) guardian2 = cols[colGuardian2] || '';
+      if (colGuardian2Phone >= 0) guardian2Phone = cols[colGuardian2Phone] || '';
+      if (colNote >= 0) note = cols[colNote] || '';
+      if (colTags >= 0) rawTags = cols[colTags] || '';
+      if (colSep >= 0) rawSep = cols[colSep] || '';
+    } else {
+      const c0 = cols[0] || '';
+      const c1 = cols[1] || '';
+      const c2 = cols[2] || '';
+
+      if (/^\d+$/.test(c0)) {
+        studentNumber = parseInt(c0, 10);
+        // Check if this matches the new 학급명부 column order (no gender in col 2, >= 6 cols)
+        if (cols.length >= 6 && !isGenderToken(c2) && !/^\d+(반|-\d+)?$/.test(c1)) {
+          name = c1;
+          addressApt = cols[2] || '';
+          addressDetail = cols[3] || '';
+          cohabitingStudent = cols[4] || '';
+          guardian1 = cols[5] || '';
+          guardian1Phone = cols[6] || '';
+          guardian2 = cols[7] || '';
+          guardian2Phone = cols[8] || '';
+          note = cols[9] || '';
+          rawTags = cols[10] || '';
+          rawSep = cols[11] || '';
+        } else if (/^\d+(반|-\d+)?$/.test(c1) && c2) {
+          // Legacy: [번호, 반, 성명, 성별, ...]
+          name = c2;
+          gender = detectGender(cols[3] || '');
+          const rest = cols.slice(4);
+          rest.forEach((val) => {
+            if (!val) return;
+            if (/01[016789][-\s]?\d{3,4}[-\s]?\d{4}/.test(val) && !guardian1Phone) {
+              guardian1Phone = val;
+            } else if ((val.includes('전주') || val.includes('시 ') || val.includes('로 ') || val.includes('길 ') || val.includes('동 ') || val.includes('아파트')) && !addressApt) {
+              addressApt = val;
+            } else if (availableTags.some((t) => val.includes(t)) && !rawTags) {
+              rawTags = val;
+            } else {
+              note = note ? `${note} / ${val}` : val;
+            }
+          });
+        } else {
+          // Legacy: [번호, 성명, 성별, ...]
+          name = c1;
+          gender = detectGender(c2);
+          const rest = cols.slice(3);
+          rest.forEach((val) => {
+            if (!val) return;
+            if (/01[016789][-\s]?\d{3,4}[-\s]?\d{4}/.test(val) && !guardian1Phone) {
+              guardian1Phone = val;
+            } else if ((val.includes('전주') || val.includes('시 ') || val.includes('로 ') || val.includes('길 ') || val.includes('동 ') || val.includes('아파트')) && !addressApt) {
+              addressApt = val;
+            } else if (availableTags.some((t) => val.includes(t)) && !rawTags) {
+              rawTags = val;
+            } else {
+              note = note ? `${note} / ${val}` : val;
+            }
+          });
+        }
+      } else {
+        name = c0;
+        if (isGenderToken(c1)) {
+          gender = detectGender(c1);
+          guardian1Phone = cols[2] || '';
+          addressApt = cols[3] || '';
+          note = cols[4] || '';
+        } else {
+          addressApt = c1;
+          addressDetail = cols[2] || '';
+          cohabitingStudent = cols[3] || '';
+          guardian1 = cols[4] || '';
+          guardian1Phone = cols[5] || '';
+          guardian2 = cols[6] || '';
+          guardian2Phone = cols[7] || '';
+          note = cols[8] || '';
+          rawTags = cols[9] || '';
+          rawSep = cols[10] || '';
+        }
+      }
+    }
+
+    name = cleanCellText(name);
+    if (!name) return;
+
+    const cleanApt = cleanCellText(addressApt);
+    const cleanDetail = cleanCellText(addressDetail);
+    const cleanCohab = cleanCellText(cohabitingStudent);
+    const cleanG1 = cleanCellText(guardian1);
+    const cleanG1Phone = cleanCellText(guardian1Phone);
+    const cleanG2 = cleanCellText(guardian2);
+    const cleanG2Phone = cleanCellText(guardian2Phone);
+    const cleanNote = cleanCellText(note);
+
+    const matchedTags = new Set<string>();
+    const combinedTagSource = `${rawTags} ${cleanNote}`;
+    const compactTagSource = combinedTagSource.replace(/\s+/g, '');
+    availableTags.forEach((tag) => {
+      const compactTag = tag.replace(/\s+/g, '');
+      if (
+        combinedTagSource.includes(tag) ||
+        (compactTag.length > 0 && compactTagSource.includes(compactTag))
+      ) {
+        matchedTags.add(tag);
+      }
+    });
+
+    const separationTargets = rawSep
+      .split(/[,/·]/)
+      .map((s) => cleanCellText(s))
+      .filter(Boolean);
+
+    const considerations = Array.from(matchedTags);
+    const isTransferredOut =
+      considerations.some(isTransferTag) || hasTransferNote(cleanNote);
+    if (
+      isTransferredOut &&
+      availableTags.includes('전출예정') &&
+      !considerations.some(isTransferTag)
+    ) {
+      considerations.push('전출예정');
+    }
+    const isOutOfQuota = considerations.includes('정원외관리') || cleanNote.includes('정원외');
+
+    students.push({
+      id: `c${currentClass}_p${idx + 1}_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      studentNumber,
+      currentClass,
+      name,
+      gender,
+      assignedClass: 0,
+      addressApt: cleanApt,
+      addressDetail: cleanDetail,
+      cohabitingStudent: cleanCohab,
+      guardian1: cleanG1,
+      guardian1Phone: cleanG1Phone,
+      guardian2: cleanG2,
+      guardian2Phone: cleanG2Phone,
+      considerations,
+      separationTargets,
+      parentPhone: cleanG1Phone || cleanG2Phone,
+      address: [cleanApt, cleanDetail].filter(Boolean).join(' '),
+      note: cleanNote,
+      isTransferredOut,
+      isOutOfQuota,
+    });
+  });
+
+  return { students, cleanedLineBreaks };
+}
+
+function excelCellToString(value: ExcelJS.CellValue): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (value instanceof Date) {
+    return value.toISOString().slice(0, 10);
+  }
+  if (typeof value === 'object') {
+    if ('richText' in value && Array.isArray(value.richText)) {
+      return value.richText.map((r) => r.text).join('');
+    }
+    if ('text' in value && typeof value.text === 'string') {
+      return value.text;
+    }
+    if ('result' in value && value.result !== undefined) {
+      return excelCellToString(value.result as ExcelJS.CellValue);
+    }
+  }
+  return '';
+}
+
+export async function parseUploadedExcelFile(
+  file: File,
+  currentClass: number,
+  availableTags: string[],
+): Promise<StudentRecord[]> {
+  const lowerName = file.name.toLowerCase();
+  if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv') || lowerName.endsWith('.txt')) {
+    const buffer = await file.arrayBuffer();
+    let text = new TextDecoder('utf-8').decode(buffer);
+    if (text.includes('\uFFFD')) {
+      try {
+        text = new TextDecoder('euc-kr').decode(buffer);
+      } catch {
+        // Fallback to UTF-8 decoded text
+      }
+    }
+    return parsePastedStudents(text, currentClass, availableTags).students;
+  }
+
+  const buffer = await file.arrayBuffer();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  const worksheet = workbook.worksheets[0];
+  if (!worksheet) return [];
+
+  const tsvLines: string[] = [];
+  worksheet.eachRow({ includeEmpty: false }, (row) => {
+    const cells: string[] = [];
+    const maxCol = row.cellCount;
+    for (let c = 1; c <= maxCol; c++) {
+      const raw = excelCellToString(row.getCell(c).value);
+      const escaped = raw.includes('\n') || raw.includes('\t') || raw.includes('"')
+        ? `"${raw.replace(/"/g, '""')}"`
+        : raw;
+      cells.push(escaped);
+    }
+    if (cells.some((v) => v.trim().length > 0)) {
+      tsvLines.push(cells.join('\t'));
+    }
+  });
+
+  return parsePastedStudents(tsvLines.join('\n'), currentClass, availableTags).students;
+}
+
+/**
+ * Full real-time grade analysis:
+ * - Cross-class homonym detection (동명이인)
+ * - Twin / separation conflict detection (쌍둥이·분리요청 충돌)
+ * - Class quota overflow detection
+ * - Cross-tabulation matrix (기존반 × 신배정반 for 양식 3)
+ * - Tag distribution across new classes (for 양식 2 & 양식 3)
+ */
+export function analyzeGrade(
+  sheets: ClassSheet[],
+  nextClassCount: number,
+  maxStudentsPerClass: number,
+  considerationTags: string[],
+): GradeAnalysis {
+  const allStudents: StudentRecord[] = [];
+  let completedClassCount = 0;
+
+  for (const sheet of sheets) {
+    if (sheet.status === 'completed') completedClassCount++;
+    for (const s of sheet.students) {
+      allStudents.push({ ...s, currentClass: sheet.classNumber });
+    }
+  }
+
+  // Include all students (including 전출예정) in 신학년도 편성 so they are assigned until official transfer
+  const activeStudents = allStudents;
+  const transferredStudents = allStudents.filter(isTransferStudent);
+  const unassignedStudents = activeStudents.filter(
+    (s) => !s.assignedClass || s.assignedClass < 1 || s.assignedClass > nextClassCount,
+  );
+
+  // Detect homonyms across entire grade
+  const byName: Record<string, StudentRecord[]> = {};
+  for (const s of activeStudents) {
+    const clean = s.name.trim();
+    if (!clean) continue;
+    if (!byName[clean]) byName[clean] = [];
+    byName[clean].push(s);
+  }
+  const homonymNames = new Set<string>();
+  const homonymGroups: Record<string, StudentRecord[]> = {};
+  Object.entries(byName).forEach(([name, list]) => {
+    if (list.length > 1) {
+      homonymNames.add(name);
+      homonymGroups[name] = list;
+    }
+  });
+
+  // Build New Class stats (전출예정 students always placed at the very last numbers)
+  const newClasses: NewClassStats[] = [];
+  for (let nc = 1; nc <= nextClassCount; nc++) {
+    const assigned = activeStudents
+      .filter((s) => s.assignedClass === nc)
+      .sort(
+        (a, b) =>
+          Number(isTransferStudent(a)) - Number(isTransferStudent(b)) ||
+          a.currentClass - b.currentClass ||
+          a.studentNumber - b.studentNumber,
+      );
+
+    const male = assigned.filter((s) => s.gender === '남').length;
+    const female = assigned.filter((s) => s.gender === '여').length;
+    const outOfQuota = assigned.filter((s) => s.isOutOfQuota).length;
+    const transferredOut = assigned.filter(isTransferStudent).length;
+    const quotaCount = assigned.length - outOfQuota;
+    const specialEd = assigned.filter((s) => s.considerations.includes('특수학급')).length;
+
+    const tagCounts: Record<string, number> = {};
+    for (const tag of considerationTags) {
+      tagCounts[tag] = isTransferTag(tag)
+        ? assigned.filter(isTransferStudent).length
+        : assigned.filter((s) => s.considerations.includes(tag)).length;
+    }
+
+    newClasses.push({
+      classNumber: nc,
+      total: assigned.length,
+      activeCount: quotaCount,
+      male,
+      female,
+      outOfQuota,
+      transferredOut,
+      specialEd,
+      tagCounts,
+      students: assigned,
+      isOverQuota: quotaCount > maxStudentsPerClass,
+    });
+  }
+
+  // Build Cross-Tabulation Matrix (기존반 × 신배정반, including 전출예정)
+  const crossTab: CrossTabRow[] = sheets.map((sheet) => {
+    const byNextClass: Record<number, { male: number; female: number; total: number }> = {};
+    for (let nc = 1; nc <= nextClassCount; nc++) {
+      byNextClass[nc] = { male: 0, female: 0, total: 0 };
+    }
+
+    let unassigned = 0;
+    let transferredOut = 0;
+    let totalActive = 0;
+    let totalMale = 0;
+    let totalFemale = 0;
+
+    for (const s of sheet.students) {
+      if (isTransferStudent(s)) {
+        transferredOut++;
+      }
+      totalActive++;
+      if (s.gender === '남') totalMale++;
+      else totalFemale++;
+
+      if (s.assignedClass >= 1 && s.assignedClass <= nextClassCount) {
+        const bucket = byNextClass[s.assignedClass];
+        bucket.total++;
+        if (s.gender === '남') bucket.male++;
+        else bucket.female++;
+      } else {
+        unassigned++;
+      }
+    }
+
+    return {
+      fromClass: sheet.classNumber,
+      teacherName: sheet.teacherName,
+      byNextClass,
+      unassigned,
+      transferredOut,
+      totalActive,
+      totalMale,
+      totalFemale,
+    };
+  });
+
+  // Conflict Detection
+  const conflicts: ConflictAlert[] = [];
+
+  for (const nc of newClasses) {
+    const newClassName = getNewClassLabel(nc.classNumber);
+
+    // 1. Quota overflow
+    if (nc.isOverQuota) {
+      conflicts.push({
+        id: `quota_${nc.classNumber}`,
+        type: 'quota',
+        severity: 'error',
+        assignedClass: nc.classNumber,
+        title: `${newClassName} 최대정원 초과`,
+        detail: `정원 기준 ${nc.activeCount}명 / 최대 ${maxStudentsPerClass}명 (${nc.activeCount - maxStudentsPerClass}명 초과)`,
+        studentIds: nc.students.map((s) => s.id),
+      });
+    }
+
+    // 2. Homonyms in the same new class
+    const localNameMap: Record<string, StudentRecord[]> = {};
+    for (const s of nc.students) {
+      const k = s.name.trim();
+      if (!localNameMap[k]) localNameMap[k] = [];
+      localNameMap[k].push(s);
+    }
+    Object.entries(localNameMap).forEach(([name, list]) => {
+      if (list.length > 1) {
+        conflicts.push({
+          id: `homonym_${nc.classNumber}_${name}`,
+          type: 'homonym',
+          severity: 'error',
+          assignedClass: nc.classNumber,
+          title: `${newClassName} 동명이인 중복 (${name})`,
+          detail: list.map((s) => `${s.currentClass}반 ${s.studentNumber}번 ${s.name}`).join(', '),
+          studentIds: list.map((s) => s.id),
+        });
+      }
+    });
+
+    // 3. Separation target conflicts (supports both "김서준" and disambiguated "1-1 김서준" / "1반 김서준")
+    const seenPairs = new Set<string>();
+    for (const s of nc.students) {
+      for (const targetName of s.separationTargets) {
+        const trimmedTarget = targetName.trim();
+        const isPlainName = !/^(\d+)-(\d+)\s+/.test(trimmedTarget) && !/^(\d+)반/.test(trimmedTarget);
+        const contextText = `${s.note || ''} ${s.cohabitingStudent || ''}`;
+        const classHintMatch = isPlainName
+          ? contextText.match(new RegExp(`(\\d+)반\\s*(?:\\d+번\\s*)?${trimmedTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+          : null;
+        const hintedClass = classHintMatch ? Number(classHintMatch[1]) : null;
+
+        const match = nc.students.find((other) => {
+          if (other.id === s.id) return false;
+          if (!matchesSeparationTarget(other, trimmedTarget)) return false;
+          if (hintedClass !== null && homonymNames.has(trimmedTarget)) {
+            return other.currentClass === hintedClass;
+          }
+          return true;
+        });
+
+        if (match) {
+          const pairKey = [s.id, match.id].sort().join('_');
+          if (!seenPairs.has(pairKey)) {
+            seenPairs.add(pairKey);
+            const isTwin = s.considerations.includes('쌍둥이') || match.considerations.includes('쌍둥이');
+            const homonymHint =
+              isPlainName && hintedClass === null && homonymNames.has(trimmedTarget)
+                ? ' (동명이인: 반-번호 지정 권장)'
+                : '';
+            conflicts.push({
+              id: `sep_${nc.classNumber}_${pairKey}`,
+              type: isTwin ? 'twin' : 'separation',
+              severity: 'error',
+              assignedClass: nc.classNumber,
+              title: `${newClassName} ${isTwin ? '쌍둥이 분리' : '분리요청'} 충돌`,
+              detail: `${s.currentClass}반 ${s.name} ↔ ${match.currentClass}반 ${match.name}${homonymHint}`,
+              studentIds: [s.id, match.id],
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Implicit twin check: students tagged '쌍둥이' sharing surname or cohabitingStudent in same new class
+    const twinStudents = nc.students.filter((s) => s.considerations.includes('쌍둥이'));
+    for (let i = 0; i < twinStudents.length; i++) {
+      for (let j = i + 1; j < twinStudents.length; j++) {
+        const a = twinStudents[i];
+        const b = twinStudents[j];
+        const pairKey = [a.id, b.id].sort().join('_');
+        if (seenPairs.has(pairKey)) continue;
+        const sameSurname = a.name.trim().charAt(0) !== '' && a.name.trim().charAt(0) === b.name.trim().charAt(0);
+        const mentionsEachOther =
+          (a.cohabitingStudent && a.cohabitingStudent.includes(b.name.trim())) ||
+          (b.cohabitingStudent && b.cohabitingStudent.includes(a.name.trim()));
+        if (sameSurname || mentionsEachOther) {
+          seenPairs.add(pairKey);
+          conflicts.push({
+            id: `twin_warn_${nc.classNumber}_${pairKey}`,
+            type: 'twin',
+            severity: 'warning',
+            assignedClass: nc.classNumber,
+            title: `${newClassName} 쌍둥이 동반 배정 확인`,
+            detail: `${a.currentClass}반 ${a.name} · ${b.currentClass}반 ${b.name} (분리 필요 시 분리요청 입력)`,
+            studentIds: [a.id, b.id],
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    allStudents,
+    activeStudents,
+    transferredStudents,
+    unassignedStudents,
+    totalActive: activeStudents.length,
+    totalMale: activeStudents.filter((s) => s.gender === '남').length,
+    totalFemale: activeStudents.filter((s) => s.gender === '여').length,
+    totalOutOfQuota: activeStudents.filter((s) => s.isOutOfQuota).length,
+    homonymNames,
+    homonymGroups,
+    newClasses,
+    crossTab,
+    conflicts,
+    completedClassCount,
+  };
+}
+
+/**
+ * Matches separation targets even when homonyms exist across classes.
+ * Accepts: "1-1 김서준", "1반 1번 김서준", "1반 김서준", or plain "김서준".
+ */
+export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: string): boolean {
+  const target = rawTarget.trim();
+  if (!target) return false;
+  const candidateName = candidate.name.trim();
+  if (!candidateName) return false;
+
+  // Format: "1-1 김서준"
+  const classNumMatch = target.match(/^(\d+)-(\d+)\s+(.+)$/);
+  if (classNumMatch) {
+    return (
+      candidate.currentClass === Number(classNumMatch[1]) &&
+      candidate.studentNumber === Number(classNumMatch[2]) &&
+      candidateName === classNumMatch[3].trim()
+    );
+  }
+
+  // Format: "1반 1번 김서준" or "1반 김서준"
+  const classKoreanMatch = target.match(/^(\d+)반(?:\s+(\d+)번)?\s+(.+)$/);
+  if (classKoreanMatch) {
+    const clsOk = candidate.currentClass === Number(classKoreanMatch[1]);
+    const numOk = classKoreanMatch[2]
+      ? candidate.studentNumber === Number(classKoreanMatch[2])
+      : true;
+    return clsOk && numOk && candidateName === classKoreanMatch[3].trim();
+  }
+
+  return candidateName === target;
+}
+
+/**
+ * Automatic Balanced Class Assignment Algorithm
+ * Balances:
+ * 1. Total headcount & max quota
+ * 2. Male/Female ratio per class
+ * 3. Zero same-class homonyms
+ * 4. Zero same-class separation/twin targets
+ * 5. Even distribution of consideration tags (특수학급, 다문화, 기초학습부진, 생활지도 등) & original classes
+ */
+export function autoAssignClasses(
+  sheets: ClassSheet[],
+  nextClassCount: number,
+  maxStudentsPerClass: number,
+): ClassSheet[] {
+  const cloned: ClassSheet[] = sheets.map((sheet) => ({
+    ...sheet,
+    students: sheet.students.map((s) => ({
+      ...s,
+      assignedClass: 0,
+    })),
+  }));
+
+  const activeRefs: { sheetIdx: number; studentIdx: number; student: StudentRecord }[] = [];
+  cloned.forEach((sheet, sheetIdx) => {
+    sheet.students.forEach((student, studentIdx) => {
+      activeRefs.push({ sheetIdx, studentIdx, student });
+    });
+  });
+
+  // Count homonyms
+  const nameCounts: Record<string, number> = {};
+  activeRefs.forEach(({ student }) => {
+    nameCounts[student.name.trim()] = (nameCounts[student.name.trim()] || 0) + 1;
+  });
+
+  // Sort high-constraint students first for optimal greedy placement
+  const priorityScore = (s: StudentRecord) => {
+    let score = 0;
+    if (s.considerations.includes('특수학급')) score += 100;
+    if (s.considerations.includes('쌍둥이')) score += 80;
+    if (s.separationTargets.length > 0) score += 70 + s.separationTargets.length * 10;
+    if ((nameCounts[s.name.trim()] || 0) > 1) score += 60;
+    if (s.considerations.includes('폭력성') || s.considerations.includes('생활지도')) score += 45;
+    if (s.considerations.includes('학부모')) score += 35;
+    if (isTransferStudent(s)) score += 30;
+    score += s.considerations.length * 12;
+    return score;
+  };
+
+  activeRefs.sort((a, b) => {
+    const diff = priorityScore(b.student) - priorityScore(a.student);
+    if (diff !== 0) return diff;
+    return a.student.name.localeCompare(b.student.name, 'ko');
+  });
+
+  const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
+
+  for (let refIdx = 0; refIdx < activeRefs.length; refIdx++) {
+    const ref = activeRefs[refIdx];
+    const s = ref.student;
+    let bestClassIdx = refIdx % nextClassCount;
+    let bestCost = Number.POSITIVE_INFINITY;
+
+    for (let step = 0; step < nextClassCount; step++) {
+      // Rotate tie-breaking start class so equal-cost students distribute evenly
+      const c = (step + refIdx) % nextClassCount;
+      const members = buckets[c];
+      const quotaMembers = members.filter((m) => !m.isOutOfQuota).length;
+      let cost = 0;
+
+      // Hard penalties
+      if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
+        cost += 50000;
+      }
+      // Homonym conflict
+      if (members.some((m) => m.name.trim() === s.name.trim())) {
+        cost += 20000;
+      }
+      // Separation / twin conflict (bidirectional check with homonym disambiguation)
+      const hasSepConflict = members.some(
+        (m) =>
+          s.separationTargets.some((t) => matchesSeparationTarget(m, t)) ||
+          m.separationTargets.some((t) => matchesSeparationTarget(s, t)),
+      );
+      if (hasSepConflict) {
+        cost += 30000;
+      }
+
+      // Implicit twin separation (tagged 쌍둥이 with matching surname or cohabiting reference)
+      if (s.considerations.includes('쌍둥이')) {
+        const hasLikelyTwin = members.some(
+          (m) =>
+            m.considerations.includes('쌍둥이') &&
+            ((m.name.trim().charAt(0) !== '' && m.name.trim().charAt(0) === s.name.trim().charAt(0)) ||
+              (s.cohabitingStudent && s.cohabitingStudent.includes(m.name.trim())) ||
+              (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
+        );
+        if (hasLikelyTwin) {
+          cost += 12000;
+        }
+      }
+
+      // Soft balance terms (use quota count for in-quota headcount fairness)
+      cost += (s.isOutOfQuota ? members.length : quotaMembers) * 120;
+      if (s.isOutOfQuota) {
+        const outOfQuotaCount = members.filter((m) => m.isOutOfQuota).length;
+        cost += outOfQuotaCount * 220;
+      }
+
+      const sameGenderCount = members.filter((m) => m.gender === s.gender).length;
+      cost += sameGenderCount * 95;
+
+      const sameOriginCount = members.filter((m) => m.currentClass === s.currentClass).length;
+      cost += sameOriginCount * 18;
+
+      // Distribute 전출예정 students evenly across new classes so actual transfers keep classes balanced
+      if (isTransferStudent(s)) {
+        const sameTransferCount = members.filter((m) => isTransferStudent(m)).length;
+        cost += sameTransferCount * 240;
+      }
+
+      // Distribute consideration tags evenly
+      for (const tag of s.considerations) {
+        const sameTagCount = members.filter((m) => m.considerations.includes(tag)).length;
+        const weight = tag === '특수학급' ? 500 : tag === '폭력성' || tag === '생활지도' ? 220 : 85;
+        cost += sameTagCount * weight;
+      }
+
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestClassIdx = c;
+      }
+    }
+
+    s.assignedClass = bestClassIdx + 1;
+    buckets[bestClassIdx].push(s);
+  }
+
+  return cloned;
+}
+
+/**
+ * Generates realistic Korean elementary school sample data
+ * including intentional homonyms, twins, special ed, and separation requests.
+ */
+export function generateSampleGradeSheets(
+  roomId: string,
+  classCount: number,
+  homeroomTeachers: string[],
+  userUid: string,
+  userName: string,
+): ClassSheet[] {
+  const boyNames = [
+    '김서준', '이도윤', '박시우', '최하준', '정주원', '강지호', '조유준', '윤은우', '장민준', '임선우',
+    '한지후', '오시현', '서예준', '신건우', '권우진', '황도현', '안현우', '송지환', '전승우', '홍준서',
+    '유재윤', '고태양', '문정우', '양서진', '손민재', '배율', '백이준', '허준우', '남시윤', '심하율',
+    '노지안', '하준혁', '곽도하', '성우빈', '차은우', '주연우', '우태민', '구지성', '라민호', '민서호',
+  ];
+
+  const girlNames = [
+    '김서윤', '이하윤', '박지우', '최서연', '정하은', '강지아', '조수아', '윤지유', '장채원', '임소율',
+    '한지민', '오예린', '서유나', '신다은', '권채은', '황예원', '안시은', '송서아', '전아린', '홍지안',
+    '유하린', '고민서', '문소윤', '양예서', '손윤서', '배수빈', '백나연', '허가은', '남다인', '심채린',
+    '노유진', '하서현', '곽보민', '성지율', '차유림', '주하영', '우소희', '구다연', '라예지', '민아윤',
+  ];
+
+  const apartments = [
+    { apt: '푸른마을 포스코더샵', detail: '102동 804호' },
+    { apt: '중앙대로 현대아파트', detail: '105동 1203호' },
+    { apt: '한빛 센트럴파크', detail: '205동 1102호' },
+    { apt: '햇살 휴먼시아', detail: '301동 405호' },
+    { apt: '새봄 아이파크', detail: '108동 1503호' },
+    { apt: '미소마을 제일풍경채', detail: '403동 701호' },
+    { apt: '에코파크 데시앙', detail: '502동 1201호' },
+    { apt: '행복로 14길', detail: '22번지 201호' },
+  ];
+
+  const fatherFirstNames = ['민수', '영철', '성훈', '지훈', '현우', '재현', '동현', '승호', '태훈', '준영'];
+  const motherFirstNames = ['지영', '수진', '은정', '미영', '현정', '서영', '혜진', '유진', '선영', '소연'];
+
+  const sheets: ClassSheet[] = [];
+  let boyIdx = 0;
+  let girlIdx = 0;
+  const studentsPerClass = 18;
+
+  for (let c = 1; c <= classCount; c++) {
+    const students: StudentRecord[] = [];
+    for (let num = 1; num <= studentsPerClass; num++) {
+      const isBoy = num % 2 === 1;
+      let name = isBoy
+        ? boyNames[boyIdx++ % boyNames.length]
+        : girlNames[girlIdx++ % girlNames.length];
+
+      // Create realistic homonyms & twins for testing the engine
+      const considerations: string[] = [];
+      const separationTargets: string[] = [];
+      let note = '';
+      let cohabitingStudent = '';
+      let isTransferredOut = false;
+      let isOutOfQuota = false;
+
+      if (c === 1 && num === 1) {
+        name = '김서준';
+        considerations.push('교우관계');
+        separationTargets.push('이도윤');
+        note = '이도윤 학생과 분리 배정 희망';
+      } else if (c === 3 && num === 1) {
+        name = '김서준';
+        note = '1반 동명이인 확인 필요';
+      } else if (c === 1 && num === 2) {
+        name = '박지우';
+        cohabitingStudent = '2반 박지호(쌍둥이)';
+        considerations.push('쌍둥이');
+        separationTargets.push('박지호');
+        note = '쌍둥이(2반 박지호) 분리 희망';
+      } else if (c === 2 && num === 1) {
+        name = '박지호';
+        cohabitingStudent = '1반 박지우(쌍둥이)';
+        considerations.push('쌍둥이');
+        separationTargets.push('박지우');
+        note = '쌍둥이(1반 박지우) 분리 희망';
+      } else if (c === 2 && num === 3) {
+        name = '이도윤';
+        considerations.push('교우관계', '생활지도');
+        separationTargets.push('김서준');
+        note = '교우 갈등 이력, 1반 김서준과 분리';
+      } else if (num === 4) {
+        considerations.push('특수학급');
+        note = '도움반 주 4시간 이용';
+      } else if (num === 7 && c % 2 === 1) {
+        considerations.push('다문화');
+        note = '한국어 소통 원활';
+      } else if (num === 10) {
+        considerations.push('기초학습부진');
+        note = '기초학력 보충지도 대상';
+      } else if (num === 13 && c === 2) {
+        considerations.push('기초소득');
+      } else if (num === 15 && c === 1) {
+        considerations.push('학부모');
+        cohabitingStudent = '3학년 동생';
+        note = '학부모 상담 이력 참고';
+      } else if (num === 17 && c === classCount) {
+        considerations.push('정원외관리');
+        isOutOfQuota = true;
+        note = '장기 해외 체류 예정 정원외 관리';
+      } else if (num === 18 && c === 1) {
+        considerations.push('전출예정');
+        isTransferredOut = true;
+        note = '2월 중 타시도 전출 예정';
+      } else if (c === 3 && num === 5) {
+        name = '차은우';
+        considerations.push('인성');
+        note = '학급 임원 활동 성실';
+      }
+
+      const surname = name.charAt(0) || '김';
+      const guardian1 = `${surname}${fatherFirstNames[(c * 5 + num) % fatherFirstNames.length]}(부)`;
+      const guardian2 = `${motherFirstNames[(c * 3 + num) % motherFirstNames.length]}(모)`;
+      const phone1Mid = String(2100 + c * 731 + num * 17).slice(0, 4);
+      const phone1End = String(1000 + c * 419 + num * 53).slice(0, 4);
+      const phone2Mid = String(3200 + c * 521 + num * 29).slice(0, 4);
+      const phone2End = String(1100 + c * 313 + num * 67).slice(0, 4);
+      const addrObj = apartments[(c * 3 + num) % apartments.length];
+      const guardian1Phone = `010-${phone1Mid}-${phone1End}`;
+      const guardian2Phone = `010-${phone2Mid}-${phone2End}`;
+
+      students.push({
+        id: `sample_c${c}_n${num}`,
+        studentNumber: num,
+        currentClass: c,
+        name,
+        gender: isBoy ? '남' : '여',
+        assignedClass: 0,
+        addressApt: addrObj.apt,
+        addressDetail: addrObj.detail,
+        cohabitingStudent,
+        guardian1,
+        guardian1Phone,
+        guardian2,
+        guardian2Phone,
+        considerations,
+        separationTargets,
+        parentPhone: guardian1Phone,
+        address: `${addrObj.apt} ${addrObj.detail}`,
+        note,
+        isTransferredOut,
+        isOutOfQuota,
+      });
+    }
+
+    sheets.push({
+      roomId,
+      classNumber: c,
+      teacherName: homeroomTeachers[c - 1] || `${c}반 담임`,
+      status: 'completed',
+      students,
+      updatedBy: userUid,
+      updatedByName: userName,
+    });
+  }
+
+  return sheets;
+}

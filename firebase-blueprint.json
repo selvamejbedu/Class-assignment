@@ -1,0 +1,272 @@
+{
+  "entities": {
+    "GradeRoom": {
+      "title": "GradeRoom",
+      "description": "학년별 학급편성 작업방 (당해년도 4자리 비밀번호 기반)",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "방 고유 ID (예: y2025_g5_2025)"
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "학교명 (기본: 전주신동초등학교)"
+        },
+        "academicYear": {
+          "type": "integer",
+          "description": "학년도 (예: 2025)"
+        },
+        "grade": {
+          "type": "integer",
+          "description": "학년 (0=신입생, 1~5학년)"
+        },
+        "passcode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$",
+          "description": "학년 방 입장 4자리 숫자 비밀번호"
+        },
+        "maxStudentsPerClass": {
+          "type": "integer",
+          "description": "학급당 최대정원 (기본 25)"
+        },
+        "classCount": {
+          "type": "integer",
+          "description": "기존 학급 수 (1~12)"
+        },
+        "nextClassCount": {
+          "type": "integer",
+          "description": "신학년도 편성 학급 수 (1~12)"
+        },
+        "homeroomTeachers": {
+          "type": "array",
+          "description": "반별 담임교사 이름 목록 (최대 12개)"
+        },
+        "considerationTags": {
+          "type": "array",
+          "description": "배정참고사항 목록 (최대 30개, 수정 가능)"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "방 생성자 UID"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "방 생성자 이름"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "생성 시각 (서버 타임스탬프)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "최종 수정 시각 (서버 타임스탬프)"
+        }
+      },
+      "required": [
+        "roomId",
+        "schoolName",
+        "academicYear",
+        "grade",
+        "passcode",
+        "maxStudentsPerClass",
+        "classCount",
+        "nextClassCount",
+        "homeroomTeachers",
+        "considerationTags",
+        "ownerId",
+        "ownerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "4자리 비밀번호 검증을 통과하여 학년 방에 참여한 교사 멤버십",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "교사 Firebase UID"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "교사 표시 이름"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "teacher"],
+          "description": "방 권한 (owner 또는 teacher)"
+        },
+        "passcodeAttempt": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 4,
+          "pattern": "^[0-9]{4}$",
+          "description": "입장 시 입력한 4자리 비밀번호"
+        },
+        "assignedHomeroom": {
+          "type": "integer",
+          "description": "담당 기존 반 번호 (0이면 미지정)"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "입장 시각 (서버 타임스탬프)"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "passcodeAttempt",
+        "assignedHomeroom",
+        "joinedAt"
+      ]
+    },
+    "ClassSheet": {
+      "title": "ClassSheet",
+      "description": "기존 반별 학생 명부 및 배정 상태 시트 (PII 포함 — 방 멤버 전용)",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "소속 방 ID"
+        },
+        "classNumber": {
+          "type": "integer",
+          "description": "기존 반 번호 (1~12)"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "담임교사 성명"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "completed"],
+          "description": "입력 진행 상태"
+        },
+        "students": {
+          "type": "array",
+          "description": "해당 반 학생 목록 (최대 45명: 번호, 학생명, 성별, 주소(아파트), 번지(동/호), 동거학생, 보호자1/전화번호, 보호자2/전화번호, 비고, 배정참고사항, 분리요청 학생)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "최종 수정자 UID"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "최종 수정자 이름"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "최종 수정 시각 (서버 타임스탬프)"
+        }
+      },
+      "required": [
+        "roomId",
+        "classNumber",
+        "teacherName",
+        "status",
+        "students",
+        "updatedBy",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "UserRoomRef": {
+      "title": "UserRoomRef",
+      "description": "교사 개인별 참여 방 바로가기 목록",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "참여 방 ID"
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "학교명"
+        },
+        "academicYear": {
+          "type": "integer",
+          "description": "학년도"
+        },
+        "grade": {
+          "type": "integer",
+          "description": "학년 (0=신입생, 1~5학년)"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "teacher"],
+          "description": "방 내 역할"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "참여 시각 (서버 타임스탬프)"
+        }
+      },
+      "required": [
+        "roomId",
+        "schoolName",
+        "academicYear",
+        "grade",
+        "role",
+        "joinedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GradeRoom" },
+      "description": "학년별 학급편성 방 환경설정 문서"
+    },
+    "/rooms/{roomId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/RoomMember" },
+      "description": "4자리 비밀번호를 통과한 학년 방 참여 교사 멤버십"
+    },
+    "/rooms/{roomId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassSheet" },
+      "description": "반별 학생명부 및 신학년도 반 배정 데이터 (PII 격리, 방 멤버 전용)"
+    },
+    "/userRooms/{userId}/joined/{roomId}": {
+      "schema": { "$ref": "#/entities/UserRoomRef" },
+      "description": "교사 본인이 생성하거나 입장한 방 목록"
+    }
+  }
+}

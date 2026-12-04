@@ -1,0 +1,1114 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  ArrowRight,
+  KeyRound,
+  Link2,
+  LogOut,
+  Moon,
+  Plus,
+  School,
+  Sun,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import {
+  DEFAULT_CONSIDERATION_TAGS,
+  GRADE_OPTIONS,
+  getGradeLabel,
+  type UserRoomRef,
+  type WorkspaceTab,
+} from '../types/classAssignment';
+import {
+  buildRoomId,
+  createGradeRoom,
+  deleteGradeRoom,
+  joinGradeRoom,
+  removeUserRoomShortcut,
+  RoomAlreadyExistsError,
+} from '../lib/roomService';
+import {
+  formatAuthError,
+  signInAsGuest,
+  signInWithGoogle,
+  signOutUser,
+} from '../lib/firebase';
+import { ConfirmDialog } from './ConfirmDialog';
+
+export interface InviteRoomTarget {
+  year: number;
+  grade: number;
+  school?: string;
+}
+
+interface RoomGatewayProps {
+  user: User | null;
+  authLoading: boolean;
+  userRooms: UserRoomRef[];
+  roomsLoading?: boolean;
+  inviteTarget?: InviteRoomTarget | null;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+  onEnterRoom: (roomId: string, initialTab?: WorkspaceTab) => void;
+  onNotify?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
+}
+
+function clampInt(raw: string, min: number, max: number, fallback: number): number {
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function RoomGateway({
+  user,
+  authLoading,
+  userRooms,
+  roomsLoading = false,
+  inviteTarget,
+  darkMode,
+  onToggleDarkMode,
+  onEnterRoom,
+  onNotify,
+}: RoomGatewayProps) {
+  const currentYear = new Date().getFullYear();
+  const isGoogleUser = Boolean(user && !user.isAnonymous);
+
+  // Invite link opens straight to passcode join; root URL without login defaults to room-owner tab
+  const [mode, setMode] = useState<'join' | 'create'>(() =>
+    inviteTarget || user ? 'join' : 'create',
+  );
+
+  // Join state (pre-filled from invite link when present)
+  const [joinYearText, setJoinYearText] = useState<string>(
+    String(inviteTarget?.year ?? currentYear),
+  );
+  const [joinGrade, setJoinGrade] = useState<number>(inviteTarget?.grade ?? 5);
+  const [joinPasscode, setJoinPasscode] = useState<string>(
+    inviteTarget ? '' : String(currentYear),
+  );
+  const [guestName, setGuestName] = useState<string>('');
+
+  // Create state (defaults to currentYear)
+  const [createSchoolName, setCreateSchoolName] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return localStorage.getItem('class_assign_last_school_name') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [createYearText, setCreateYearText] = useState<string>(String(currentYear));
+  const [createGrade, setCreateGrade] = useState<number>(5);
+  const [createPasscode, setCreatePasscode] = useState<string>(String(currentYear));
+  const [maxStudentsText, setMaxStudentsText] = useState<string>('25');
+  const [classCountText, setClassCountText] = useState<string>('4');
+  const [nextClassCountText, setNextClassCountText] = useState<string>('4');
+  const [teachers, setTeachers] = useState<string[]>(['', '', '', '', '', '']);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [guestAuthDisabled, setGuestAuthDisabled] = useState(false);
+  const [existingRoomConflict, setExistingRoomConflict] = useState<{
+    roomId: string;
+    isExistingMember: boolean;
+    year: number;
+    grade: number;
+    passcode: string;
+  } | null>(null);
+  const [pendingRoomAction, setPendingRoomAction] = useState<{
+    room: UserRoomRef;
+    action: 'delete' | 'hide';
+  } | null>(null);
+  const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
+
+  const joinPasscodeInputRef = useRef<HTMLInputElement | null>(null);
+  const hasEditedSchoolRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasEditedSchoolRef.current && !createSchoolName && userRooms[0]?.schoolName) {
+      setCreateSchoolName(userRooms[0].schoolName);
+    }
+  }, [userRooms, createSchoolName]);
+
+  useEffect(() => {
+    if (!inviteTarget) return;
+    setMode('join');
+    setJoinYearText(String(inviteTarget.year));
+    setJoinGrade(inviteTarget.grade);
+    setJoinPasscode('');
+  }, [inviteTarget]);
+
+  useEffect(() => {
+    if (inviteTarget && mode === 'join' && !authLoading) {
+      joinPasscodeInputRef.current?.focus();
+    }
+  }, [inviteTarget, mode, authLoading]);
+
+  const displaySchoolName =
+    (mode === 'create' ? createSchoolName.trim() : '') ||
+    inviteTarget?.school?.trim() ||
+    userRooms[0]?.schoolName?.trim() ||
+    createSchoolName.trim() ||
+    '';
+
+  const parsedClassCount = clampInt(classCountText, 1, 12, 4);
+  const parsedCreateYear = clampInt(createYearText, 2020, 2099, currentYear);
+  const candidateRoomId =
+    createPasscode.length === 4
+      ? buildRoomId(parsedCreateYear, createGrade, createPasscode)
+      : '';
+  const matchedOwnRoom = candidateRoomId
+    ? userRooms.find((r) => r.roomId === candidateRoomId) ?? null
+    : null;
+
+  const generateFreshPasscode = () => {
+    const existingIds = new Set(userRooms.map((r) => r.roomId));
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const code = String(Math.floor(1000 + Math.random() * 9000));
+      if (
+        code !== createPasscode &&
+        !existingIds.has(buildRoomId(parsedCreateYear, createGrade, code))
+      ) {
+        setCreatePasscode(code);
+        setExistingRoomConflict(null);
+        setErrorMsg(null);
+        return;
+      }
+    }
+    const fallback = String(Math.floor(1000 + Math.random() * 9000));
+    setCreatePasscode(fallback);
+    setExistingRoomConflict(null);
+    setErrorMsg(null);
+  };
+
+  const handleEnterConflictingRoom = async () => {
+    if (!user || !existingRoomConflict) return;
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await joinGradeRoom(
+        existingRoomConflict.year,
+        existingRoomConflict.grade,
+        existingRoomConflict.passcode,
+        user,
+      );
+      if (res.ok) {
+        setExistingRoomConflict(null);
+        onEnterRoom(
+          res.roomId,
+          existingRoomConflict.isExistingMember ? 'dashboard' : 'input',
+        );
+      } else {
+        setErrorMsg(res.message || '기존 방 입장에 실패했습니다.');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : '기존 방 입장 중 오류가 발생했습니다.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setGuestAuthDisabled(false);
+    setSubmitting(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setErrorMsg(formatAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleJoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setGuestAuthDisabled(false);
+
+    const joinYear = clampInt(joinYearText, 2020, 2099, currentYear);
+    setJoinYearText(String(joinYear));
+
+    setSubmitting(true);
+    try {
+      let activeUser = user;
+      if (!activeUser) {
+        try {
+          activeUser = await signInAsGuest(guestName);
+        } catch (authErr) {
+          const code =
+            typeof authErr === 'object' && authErr !== null && 'code' in authErr
+              ? String((authErr as { code?: unknown }).code ?? '')
+              : '';
+          if (
+            code === 'auth/admin-restricted-operation' ||
+            code === 'auth/operation-not-allowed'
+          ) {
+            setGuestAuthDisabled(true);
+          }
+          setErrorMsg(formatAuthError(authErr));
+          return;
+        }
+      }
+
+      const res = await joinGradeRoom(
+        joinYear,
+        joinGrade,
+        joinPasscode,
+        activeUser,
+        guestName.trim() || undefined,
+      );
+      if (!res.ok) {
+        setErrorMsg(res.message || '방 입장에 실패했습니다.');
+      } else {
+        onEnterRoom(res.roomId, 'input');
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : '방 입장 중 오류가 발생했습니다.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || user.isAnonymous) return;
+    setErrorMsg(null);
+    setExistingRoomConflict(null);
+    const cleanedSchoolName = createSchoolName.trim();
+    if (!cleanedSchoolName) {
+      setErrorMsg('학교 이름을 입력해 주세요.');
+      return;
+    }
+    if (!/^[0-9]{4}$/.test(createPasscode)) {
+      setErrorMsg('4자리 숫자 비밀번호를 입력해 주세요.');
+      return;
+    }
+
+    const createYear = clampInt(createYearText, 2020, 2099, currentYear);
+    const maxStudents = clampInt(maxStudentsText, 1, 45, 25);
+    const classCount = clampInt(classCountText, 1, 12, 4);
+    const nextClassCount = clampInt(nextClassCountText, 1, 12, classCount);
+
+    setCreateSchoolName(cleanedSchoolName);
+    setCreateYearText(String(createYear));
+    setMaxStudentsText(String(maxStudents));
+    setClassCountText(String(classCount));
+    setNextClassCountText(String(nextClassCount));
+
+    setSubmitting(true);
+    try {
+      const activeTeachers = Array.from(
+        { length: classCount },
+        (_, idx) => teachers[idx]?.trim() || '',
+      );
+      const roomId = await createGradeRoom(
+        {
+          schoolName: cleanedSchoolName,
+          academicYear: createYear,
+          grade: createGrade,
+          passcode: createPasscode,
+          maxStudentsPerClass: maxStudents,
+          classCount,
+          nextClassCount,
+          homeroomTeachers: activeTeachers,
+          considerationTags: DEFAULT_CONSIDERATION_TAGS,
+        },
+        user,
+      );
+      try {
+        localStorage.setItem('class_assign_last_school_name', cleanedSchoolName);
+      } catch {
+        // ignore
+      }
+      onEnterRoom(roomId, 'setup');
+    } catch (err) {
+      if (err instanceof RoomAlreadyExistsError) {
+        setExistingRoomConflict({
+          roomId: err.roomId,
+          isExistingMember: err.isExistingMember,
+          year: createYear,
+          grade: createGrade,
+          passcode: createPasscode,
+        });
+        setErrorMsg(
+          err.isExistingMember
+            ? `이미 개설(참여)하신 ${createYear}학년도 ${getGradeLabel(createGrade)} 방(비밀번호 ${createPasscode})이 있습니다. 기존 방으로 바로 입장하거나 다른 4자리 코드를 사용해 주세요.`
+            : `동일한 학년도·학년·비밀번호(${createPasscode})로 이미 개설된 방이 있습니다. 해당 방으로 입장하거나 다른 4자리 코드를 사용해 주세요.`,
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : '';
+        if (
+          msg.includes('Missing or insufficient permissions') ||
+          msg.includes('permission-denied') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('already-exists')
+        ) {
+          setExistingRoomConflict({
+            roomId: buildRoomId(createYear, createGrade, createPasscode),
+            isExistingMember: false,
+            year: createYear,
+            grade: createGrade,
+            passcode: createPasscode,
+          });
+          setErrorMsg(
+            `동일한 학년도·학년·비밀번호(${createPasscode}) 방이 이미 존재합니다. 기존 방으로 입장하거나 다른 4자리 비밀번호를 사용해 주세요.`,
+          );
+        } else {
+          setErrorMsg(msg || '학년 방 생성 중 오류가 발생했습니다.');
+        }
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const applyStandardPreset = () => {
+    setCreateYearText(String(currentYear));
+    setCreateGrade(5);
+    setCreatePasscode(String(currentYear));
+    setMaxStudentsText('25');
+    setClassCountText('4');
+    setNextClassCountText('4');
+    setTeachers(['', '', '', '', '', '']);
+  };
+
+  const syncTeachersCount = (count: number) => {
+    setTeachers((prev) => {
+      const next = [...prev];
+      while (next.length < count) next.push('');
+      return next;
+    });
+  };
+
+  const handleConfirmRoomAction = async () => {
+    if (!user || !pendingRoomAction) return;
+    const { room: target, action } = pendingRoomAction;
+    setPendingRoomAction(null);
+    setErrorMsg(null);
+
+    if (action === 'delete') {
+      setDeletingRoomId(target.roomId);
+      try {
+        await deleteGradeRoom(target.roomId, user);
+        setExistingRoomConflict((prev) =>
+          prev?.roomId === target.roomId ? null : prev,
+        );
+        onNotify?.(
+          `${target.academicYear}학년도 ${getGradeLabel(target.grade)} 방을 영구 삭제했습니다.`,
+          'success',
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : '방 영구 삭제에 실패했습니다.';
+        setErrorMsg(message);
+        onNotify?.(`방 삭제 실패: ${message}`, 'error');
+      } finally {
+        setDeletingRoomId(null);
+      }
+      return;
+    }
+
+    try {
+      await removeUserRoomShortcut(user.uid, target.roomId);
+      onNotify?.(
+        `${target.academicYear}학년도 ${getGradeLabel(target.grade)} 방을 목록에서 숨겼습니다.`,
+        'info',
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : '목록에서 숨기기에 실패했습니다.';
+      setErrorMsg(message);
+      onNotify?.(`목록 숨기기 실패: ${message}`, 'error');
+    }
+  };
+
+  const inputClass =
+    'w-full h-10 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150';
+
+  return (
+    <div className="min-h-screen bg-[var(--color-bg-canvas)] flex items-center justify-center p-4 sm:p-8">
+      <div className="w-full max-w-[1000px] bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-[0_20px_48px_-12px_rgba(0,0,0,0.12)] overflow-hidden">
+        {/* Clean Top Header Bar */}
+        <div className="h-12 px-5 flex items-center justify-between border-b border-[var(--color-border-subtle)] bg-[var(--color-bg-sidebar)]">
+          <div className="flex items-center gap-2 min-w-0">
+            <School className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
+            <span className="font-display text-xs font-bold text-[var(--color-text-primary)] truncate">
+              {displaySchoolName ? `${displaySchoolName} 학급편성 자동화` : '학급편성 자동화'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
+              title={darkMode ? '라이트 모드로 전환' : '다크 모드로 전환'}
+              aria-label={darkMode ? '라이트 모드로 전환' : '다크 모드로 전환'}
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            {user && (
+              <>
+                <span className="truncate max-w-[180px] hidden sm:inline">
+                  {user.isAnonymous
+                    ? `${user.displayName || '담임교사'} (초대 참여)`
+                    : user.displayName || user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  {user.isAnonymous ? '세션 종료' : '로그아웃'}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Main Content Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[540px]">
+          {/* Left Panel: Brand & Joined Rooms */}
+          <div className="lg:col-span-5 bg-[var(--color-bg-sidebar)] p-6 sm:p-8 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[var(--color-border-subtle)]">
+            <div>
+              <div className="w-11 h-11 rounded-xl bg-[#0062CC] text-white flex items-center justify-center mb-5">
+                <School className="w-5 h-5" />
+              </div>
+
+              <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--color-text-primary)] leading-snug [text-wrap:balance]">
+                {displaySchoolName ? (
+                  <>
+                    {displaySchoolName}
+                    <br />
+                    학급편성 자동화
+                  </>
+                ) : (
+                  <>
+                    초등학교
+                    <br />
+                    학급편성 자동화
+                  </>
+                )}
+              </h1>
+              <p className="mt-2.5 text-sm text-[var(--color-text-muted)] leading-relaxed">
+                초대 링크와 4자리 비밀번호로 실시간 명부 입력, 자동 균등 편성, 제출서류 출력을 한 곳에서 처리합니다.
+              </p>
+
+              <div className="mt-6 pt-5 border-t border-[var(--color-border-subtle)] space-y-2.5 text-xs text-[var(--color-text-secondary)]">
+                <div className="flex items-start gap-2.5">
+                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">01</span>
+                  <span>개설자(학년부장)가 학년 방 개설 후 초대 링크 공유</span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">02</span>
+                  <span>담임교사는 링크로 접속해 비밀번호만 입력해 입장</span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">03</span>
+                  <span>동명이인 · 분리요청 검증 및 실시간 반 조정</span>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">04</span>
+                  <span>양식 2·3·4·학생명부 Excel · Word · PDF 출력</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Owned & Joined Rooms list */}
+            {user && (
+              <div className="mt-7 pt-5 border-t border-[var(--color-border-subtle)]">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="text-xs font-semibold text-[var(--color-text-primary)]">
+                    {isGoogleUser ? '내 학년 방' : '참여한 학년 방'}
+                  </span>
+                  <span className="text-xs font-mono-num text-[var(--color-text-muted)]">
+                    {roomsLoading && userRooms.length === 0 ? '불러오는 중...' : `${userRooms.length}개`}
+                  </span>
+                </div>
+
+                {roomsLoading && userRooms.length === 0 ? (
+                  <div className="space-y-2">
+                    <div className="h-14 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border-subtle)] animate-pulse" />
+                    <div className="h-14 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border-subtle)] animate-pulse" />
+                  </div>
+                ) : userRooms.length === 0 ? (
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    4자리 코드로 입장하거나 새 방을 만들어 주세요.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                    {userRooms.map((rm) => (
+                      <div
+                        key={rm.roomId}
+                        className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-[#0062CC]/45 transition-colors duration-150"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onEnterRoom(rm.roomId, rm.role === 'owner' ? 'dashboard' : 'input')
+                          }
+                          className="flex-1 text-left min-w-0 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-sm font-semibold text-[var(--color-text-primary)] truncate">
+                              {rm.academicYear}학년도 {getGradeLabel(rm.grade)}
+                            </span>
+                            {rm.passcode && (
+                              <span className="text-[11px] font-code px-1.5 py-0.5 rounded bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] shrink-0">
+                                코드 {rm.passcode}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[var(--color-text-muted)] truncate mt-0.5">
+                            {rm.schoolName} · {rm.role === 'owner' ? '개설자' : '담임교사'}
+                            {typeof rm.classCount === 'number'
+                              ? rm.nextClassCount && rm.nextClassCount !== rm.classCount
+                                ? ` · ${rm.classCount}→${rm.nextClassCount}반`
+                                : ` · ${rm.classCount}반`
+                              : ''}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onEnterRoom(rm.roomId, rm.role === 'owner' ? 'dashboard' : 'input')
+                            }
+                            className="p-1.5 rounded-lg text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 cursor-pointer"
+                            title="방 입장"
+                          >
+                            <ArrowRight className="w-4 h-4" />
+                          </button>
+                          {(() => {
+                            const canDelete = rm.role === 'owner' && isGoogleUser;
+                            const isDeleting = deletingRoomId === rm.roomId;
+                            return (
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() =>
+                                  setPendingRoomAction({
+                                    room: rm,
+                                    action: canDelete ? 'delete' : 'hide',
+                                  })
+                                }
+                                className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 disabled:opacity-40 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100 pointer-coarse:opacity-100 transition-opacity duration-150 cursor-pointer"
+                                title={canDelete ? '방 영구 삭제' : '목록에서 숨기기'}
+                                aria-label={
+                                  canDelete
+                                    ? `${rm.academicYear}학년도 ${getGradeLabel(rm.grade)} 방 영구 삭제`
+                                    : `${rm.academicYear}학년도 ${getGradeLabel(rm.grade)} 방 목록에서 숨기기`
+                                }
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Right Panel: Passcode Join (No Google Login Needed) & Room Creation (Google Login) */}
+          <div className="lg:col-span-7 p-6 sm:p-9 flex flex-col justify-center">
+            {authLoading ? (
+              <div className="space-y-4">
+                <div className="h-7 w-48 bg-[var(--color-surface-subtle)] rounded-lg" />
+                <div className="h-10 w-full bg-[var(--color-surface-subtle)] rounded-lg" />
+                <div className="h-10 w-full bg-[var(--color-surface-subtle)] rounded-lg" />
+              </div>
+            ) : (
+              <div className="max-w-lg mx-auto w-full">
+                {/* Segmented Control */}
+                <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] mb-6">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('join');
+                      setErrorMsg(null);
+                      setExistingRoomConflict(null);
+                    }}
+                    className={`h-9 px-4 rounded-lg text-sm font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      mode === 'join'
+                        ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs font-semibold'
+                        : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    초대 방 입장
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('create');
+                      setErrorMsg(null);
+                      setExistingRoomConflict(null);
+                    }}
+                    className={`h-9 px-4 rounded-lg text-sm font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      mode === 'create'
+                        ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs font-semibold'
+                        : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    새 학년 방 만들기
+                  </button>
+                </div>
+
+                {errorMsg && (
+                  <div className="mb-4 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/25 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+                    <p className="leading-relaxed">{errorMsg}</p>
+                    {guestAuthDisabled && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleGoogleSignIn()}
+                        className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                      >
+                        Google 계정으로 로그인하기
+                      </button>
+                    )}
+                    {existingRoomConflict && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleEnterConflictingRoom()}
+                          className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                          기존 방 바로 입장
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={generateFreshPasscode}
+                          className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[var(--color-text-primary)] text-xs font-medium transition-colors duration-150 cursor-pointer"
+                        >
+                          새 비밀번호 자동 생성
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {mode === 'join' ? (
+                  <form onSubmit={handleJoinSubmit} className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
+                        {inviteTarget
+                          ? `${inviteTarget.year}학년도 ${getGradeLabel(inviteTarget.grade)} 입장`
+                          : '학년 작업방 입장'}
+                      </h2>
+                      {inviteTarget ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)]">
+                          <Link2 className="w-3.5 h-3.5" />
+                          로그인 없이 바로 입장
+                        </span>
+                      ) : !user ? (
+                        <span className="text-xs text-[var(--color-text-muted)]">
+                          Google 로그인 불필요
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          학년도
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={joinYearText}
+                          onChange={(e) =>
+                            setJoinYearText(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
+                          }
+                          onBlur={() =>
+                            setJoinYearText(
+                              String(clampInt(joinYearText, 2020, 2099, currentYear)),
+                            )
+                          }
+                          className={`${inputClass} font-mono-num`}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          학년
+                        </label>
+                        <select
+                          value={joinGrade}
+                          onChange={(e) => setJoinGrade(Number(e.target.value))}
+                          className={inputClass}
+                        >
+                          {GRADE_OPTIONS.map((g) => (
+                            <option key={g} value={g}>
+                              {getGradeLabel(g)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {!isGoogleUser && (
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          선생님 성함 (선택)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={30}
+                          value={guestName}
+                          onChange={(e) => setGuestName(e.target.value)}
+                          placeholder="예: 홍길동 (1반 담임)"
+                          className={inputClass}
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        4자리 비밀번호
+                      </label>
+                      <input
+                        ref={joinPasscodeInputRef}
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={joinPasscode}
+                        onChange={(e) =>
+                          setJoinPasscode(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
+                        }
+                        placeholder="4자리 숫자 입력"
+                        className="w-full h-12 px-4 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-lg font-code tracking-[0.35em] text-center text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150"
+                        required
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting || joinPasscode.length !== 4}
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                    >
+                      {submitting ? '입장 확인 중...' : '비밀번호로 바로 입장'}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+
+                    {!isGoogleUser && (
+                      <div className="pt-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() => void handleGoogleSignIn()}
+                          disabled={submitting}
+                          className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors duration-150 cursor-pointer"
+                        >
+                          방 개설자이신가요? Google 계정으로 로그인
+                        </button>
+                      </div>
+                    )}
+                  </form>
+                ) : !isGoogleUser ? (
+                  <div className="max-w-sm mx-auto w-full text-center py-4">
+                    <div className="w-12 h-12 mx-auto rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-text-primary)] mb-4">
+                      <KeyRound className="w-5 h-5" />
+                    </div>
+                    <h2 className="text-xl font-bold text-[var(--color-text-primary)]">
+                      방 개설자 로그인
+                    </h2>
+                    <p className="mt-2 text-sm text-[var(--color-text-muted)] leading-relaxed">
+                      새 학년 방을 개설할 선생님(학년부장)만 Google 로그인을 합니다. 초대받은 선생님은 로그인 없이 바로 입장할 수 있습니다.
+                    </p>
+
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleGoogleSignIn()}
+                      className="mt-6 w-full h-11 inline-flex items-center justify-center gap-2.5 px-5 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                    >
+                      {submitting ? '로그인 확인 중...' : 'Google 계정으로 로그인'}
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleCreateSubmit} className="space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
+                        새 학년 방 개설
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={applyStandardPreset}
+                        title="현재 학년도 · 4개 반 · 정원 25명 표준값으로 초기화"
+                        className="px-2.5 h-8 rounded-lg text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        표준 설정 불러오기
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        학교명
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={createSchoolName}
+                        onChange={(e) => {
+                          hasEditedSchoolRef.current = true;
+                          setCreateSchoolName(e.target.value);
+                        }}
+                        placeholder="예: 한국초등학교"
+                        className={inputClass}
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          학년도
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={createYearText}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
+                            setCreateYearText(raw);
+                            if (raw.length === 4) setCreatePasscode(raw);
+                          }}
+                          onBlur={() =>
+                            setCreateYearText(
+                              String(clampInt(createYearText, 2020, 2099, currentYear)),
+                            )
+                          }
+                          className={`${inputClass} font-mono-num`}
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          학년
+                        </label>
+                        <select
+                          value={createGrade}
+                          onChange={(e) => setCreateGrade(Number(e.target.value))}
+                          className={inputClass}
+                        >
+                          {GRADE_OPTIONS.map((g) => (
+                            <option key={g} value={g}>
+                              {getGradeLabel(g)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          4자리 비밀번호
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={createPasscode}
+                          onChange={(e) => {
+                            setCreatePasscode(
+                              e.target.value.replace(/[^0-9]/g, '').slice(0, 4),
+                            );
+                            setExistingRoomConflict(null);
+                          }}
+                          placeholder={String(currentYear)}
+                          className={`${inputClass} font-code tracking-widest text-center`}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    {matchedOwnRoom && !existingRoomConflict && (
+                      <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                        <span>
+                          이미 참여 중인{' '}
+                          <strong className="font-semibold">
+                            {matchedOwnRoom.academicYear}학년도 {getGradeLabel(matchedOwnRoom.grade)}
+                          </strong>{' '}
+                          방과 같은 비밀번호입니다.
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onEnterRoom(
+                                matchedOwnRoom.roomId,
+                                matchedOwnRoom.role === 'owner' ? 'dashboard' : 'input',
+                              )
+                            }
+                            className="px-2.5 h-7 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold transition-colors cursor-pointer"
+                          >
+                            기존 방 입장
+                          </button>
+                          <button
+                            type="button"
+                            onClick={generateFreshPasscode}
+                            className="px-2.5 h-7 rounded-lg bg-[var(--color-surface)] border border-amber-500/30 text-amber-900 dark:text-amber-100 hover:bg-amber-500/10 font-medium transition-colors cursor-pointer"
+                          >
+                            다른 코드 생성
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          최대정원
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={maxStudentsText}
+                          onChange={(e) =>
+                            setMaxStudentsText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                          }
+                          onBlur={() =>
+                            setMaxStudentsText(String(clampInt(maxStudentsText, 1, 45, 25)))
+                          }
+                          className={`${inputClass} font-mono-num`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          기존 반 수
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={classCountText}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                            setClassCountText(raw);
+                            const n = Number.parseInt(raw, 10);
+                            if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                              setNextClassCountText(String(n));
+                              syncTeachersCount(n);
+                            }
+                          }}
+                          onBlur={() => {
+                            const clamped = clampInt(classCountText, 1, 12, 4);
+                            setClassCountText(String(clamped));
+                            syncTeachersCount(clamped);
+                          }}
+                          className={`${inputClass} font-mono-num`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          신학년도 반 수
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={nextClassCountText}
+                          onChange={(e) =>
+                            setNextClassCountText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                          }
+                          onBlur={() =>
+                            setNextClassCountText(
+                              String(clampInt(nextClassCountText, 1, 12, parsedClassCount)),
+                            )
+                          }
+                          className={`${inputClass} font-mono-num`}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-xs font-medium text-[var(--color-text-secondary)]">
+                          담임교사 (선택)
+                        </label>
+                        <span className="text-2xs text-[var(--color-text-muted)] flex items-center gap-1">
+                          <Users className="w-3 h-3" />
+                          {parsedClassCount}개 반
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {Array.from({ length: parsedClassCount }, (_, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] focus-within:ring-2 focus-within:ring-[#0062CC]/45 focus-within:border-[#0062CC] transition-colors duration-150"
+                          >
+                            <span className="text-2xs font-mono-num text-[var(--color-text-muted)] whitespace-nowrap shrink-0">
+                              {idx + 1}반
+                            </span>
+                            <input
+                              type="text"
+                              value={teachers[idx] || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTeachers((prev) => {
+                                  const next = [...prev];
+                                  next[idx] = val;
+                                  return next;
+                                });
+                              }}
+                              placeholder="성명"
+                              className="w-full min-w-0 bg-transparent text-xs text-[var(--color-text-primary)] focus:outline-none"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting || !createSchoolName.trim() || createPasscode.length !== 4}
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {submitting
+                        ? '학년 방 개설 중...'
+                        : `${parsedCreateYear}학년도 ${getGradeLabel(createGrade)} 방 개설`}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={pendingRoomAction !== null}
+        tone="danger"
+        title={
+          pendingRoomAction?.action === 'delete'
+            ? '학년 방 영구 삭제'
+            : '방 목록에서 숨기기'
+        }
+        description={
+          pendingRoomAction
+            ? pendingRoomAction.action === 'delete'
+              ? `${pendingRoomAction.room.academicYear}학년도 ${getGradeLabel(pendingRoomAction.room.grade)} 방과 모든 반 학생 명부·배정 데이터가 서버에서 완전히 삭제되며 복구할 수 없습니다. 정말 영구 삭제할까요?`
+              : `${pendingRoomAction.room.academicYear}학년도 ${getGradeLabel(pendingRoomAction.room.grade)} 방을 내 목록에서 숨길까요? (방 데이터는 유지됩니다)`
+            : ''
+        }
+        confirmLabel={
+          pendingRoomAction?.action === 'delete' ? '영구 삭제' : '숨기기'
+        }
+        onConfirm={() => void handleConfirmRoomAction()}
+        onCancel={() => setPendingRoomAction(null)}
+      />
+    </div>
+  );
+}

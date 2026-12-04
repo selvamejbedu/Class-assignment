@@ -1,0 +1,6 @@
+{
+  "name": "전주신동초 학급편성 자동화",
+  "description": "전주신동초등학교 학년별 4자리 비밀번호 방 협업, 담임교사 자료 입력, 실시간 학년현황판 및 양식2·3·4·학생명부 엑셀/워드/PDF 출력 시스템",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

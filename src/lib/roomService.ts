@@ -1,0 +1,778 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  where,
+  writeBatch,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  DEFAULT_CONSIDERATION_TAGS,
+  DEFAULT_SCHOOL_NAME,
+  hasTransferNote,
+  isTransferTag,
+  type ClassSheet,
+  type GradeRoom,
+  type StudentRecord,
+  type UserRoomRef,
+} from '../types/classAssignment';
+
+export function buildRoomId(academicYear: number, grade: number, passcode: string): string {
+  const cleanPass = passcode.replace(/[^0-9]/g, '').slice(0, 4);
+  return `y${academicYear}_g${grade}_p${cleanPass}`;
+}
+
+function clampString(value: string, max: number): string {
+  return (value ?? '').trim().slice(0, max);
+}
+
+function sanitizeStudent(s: StudentRecord, classNumber: number, idx: number): StudentRecord {
+  const cleanConsiderations = Array.isArray(s.considerations)
+    ? s.considerations.map((t) => clampString(t, 40)).filter(Boolean).slice(0, 15)
+    : [];
+  const cleanSeparations = Array.isArray(s.separationTargets)
+    ? s.separationTargets.map((t) => clampString(t, 40)).filter(Boolean).slice(0, 10)
+    : [];
+
+  const addressApt = clampString(s.addressApt ?? s.address ?? '', 100);
+  const addressDetail = clampString(s.addressDetail ?? '', 60);
+  const cohabitingStudent = clampString(s.cohabitingStudent ?? '', 60);
+  const guardian1 = clampString(s.guardian1 ?? '', 40);
+  const guardian1Phone = clampString(s.guardian1Phone ?? s.parentPhone ?? '', 40);
+  const guardian2 = clampString(s.guardian2 ?? '', 40);
+  const guardian2Phone = clampString(s.guardian2Phone ?? '', 40);
+
+  const combinedAddress = clampString(
+    [addressApt, addressDetail].filter(Boolean).join(' ') || s.address || '',
+    140,
+  );
+  const primaryPhone = clampString(guardian1Phone || guardian2Phone || s.parentPhone || '', 40);
+  const cleanNote = clampString(s.note, 200);
+
+  return {
+    id: clampString(s.id || `c${classNumber}_s${idx + 1}_${Date.now()}`, 64),
+    studentNumber: Number.isFinite(s.studentNumber) && s.studentNumber > 0 ? Math.floor(s.studentNumber) : idx + 1,
+    currentClass: classNumber,
+    name: clampString(s.name, 40),
+    gender: s.gender === '여' ? '여' : '남',
+    assignedClass: Number.isFinite(s.assignedClass) && s.assignedClass >= 0 ? Math.floor(s.assignedClass) : 0,
+    addressApt,
+    addressDetail,
+    cohabitingStudent,
+    guardian1,
+    guardian1Phone,
+    guardian2,
+    guardian2Phone,
+    considerations: cleanConsiderations,
+    separationTargets: cleanSeparations,
+    parentPhone: primaryPhone,
+    address: combinedAddress,
+    note: cleanNote,
+    isTransferredOut: Boolean(
+      s.isTransferredOut ||
+        cleanConsiderations.some(isTransferTag) ||
+        hasTransferNote(cleanNote),
+    ),
+    isOutOfQuota: Boolean(s.isOutOfQuota || cleanConsiderations.includes('정원외관리')),
+  };
+}
+
+export interface CreateRoomInput {
+  schoolName?: string;
+  academicYear: number;
+  grade: number;
+  passcode: string;
+  maxStudentsPerClass: number;
+  classCount: number;
+  nextClassCount: number;
+  homeroomTeachers: string[];
+  considerationTags?: string[];
+}
+
+export class RoomAlreadyExistsError extends Error {
+  readonly roomId: string;
+  readonly isExistingMember: boolean;
+
+  constructor(roomId: string, isExistingMember: boolean) {
+    super(
+      isExistingMember
+        ? '이미 개설하거나 참여 중인 학년 방입니다.'
+        : '동일한 학년도·학년·비밀번호로 이미 개설된 방이 있습니다.',
+    );
+    this.name = 'RoomAlreadyExistsError';
+    this.roomId = roomId;
+    this.isExistingMember = isExistingMember;
+  }
+}
+
+function isPermissionOrExistsError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    code === 'permission-denied' ||
+    code === 'already-exists' ||
+    msg.includes('Missing or insufficient permissions') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('already-exists')
+  );
+}
+
+export async function createGradeRoom(input: CreateRoomInput, user: User): Promise<string> {
+  const passcode = input.passcode.replace(/[^0-9]/g, '').slice(0, 4);
+  if (!/^[0-9]{4}$/.test(passcode)) {
+    throw new Error('4자리 숫자 비밀번호를 입력해 주세요.');
+  }
+
+  const academicYear = Math.min(2099, Math.max(2020, Math.floor(input.academicYear)));
+  const grade = Math.min(5, Math.max(0, Math.floor(input.grade)));
+  const classCount = Math.min(12, Math.max(1, Math.floor(input.classCount)));
+  const nextClassCount = Math.min(12, Math.max(1, Math.floor(input.nextClassCount)));
+  const maxStudentsPerClass = Math.min(45, Math.max(1, Math.floor(input.maxStudentsPerClass)));
+
+  const roomId = buildRoomId(academicYear, grade, passcode);
+  const displayName = clampString(user.displayName || user.email?.split('@')[0] || '선생님', 60) || '선생님';
+  const schoolName = clampString(input.schoolName || DEFAULT_SCHOOL_NAME, 60) || DEFAULT_SCHOOL_NAME;
+
+  // Pre-check if current user is already a member/owner of this roomId
+  const memberRef = doc(db, 'rooms', roomId, 'members', user.uid);
+  try {
+    const existingMemberSnap = await getDoc(memberRef);
+    if (existingMemberSnap.exists()) {
+      throw new RoomAlreadyExistsError(roomId, true);
+    }
+  } catch (error) {
+    if (error instanceof RoomAlreadyExistsError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `rooms/${roomId}/members/${user.uid}`);
+  }
+
+  const teachers: string[] = [];
+  for (let i = 0; i < classCount; i++) {
+    teachers.push(clampString(input.homeroomTeachers[i] ?? '', 60));
+  }
+
+  const tags = (input.considerationTags && input.considerationTags.length > 0
+    ? input.considerationTags
+    : DEFAULT_CONSIDERATION_TAGS
+  )
+    .map((t) => clampString(t, 40))
+    .filter(Boolean)
+    .slice(0, 30);
+
+  if (tags.length === 0) {
+    tags.push('특수학급');
+  }
+
+  // Batch 1: Atomically create room metadata, owner membership, and userRoom shortcut (4 rule lookups total)
+  const coreBatch = writeBatch(db);
+  const now = serverTimestamp();
+
+  const roomRef = doc(db, 'rooms', roomId);
+  coreBatch.set(roomRef, {
+    roomId,
+    schoolName,
+    academicYear,
+    grade,
+    passcode,
+    maxStudentsPerClass,
+    classCount,
+    nextClassCount,
+    homeroomTeachers: teachers,
+    considerationTags: tags,
+    ownerId: user.uid,
+    ownerName: displayName,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  coreBatch.set(memberRef, {
+    uid: user.uid,
+    displayName,
+    role: 'owner',
+    passcodeAttempt: passcode,
+    assignedHomeroom: 0,
+    joinedAt: now,
+  });
+
+  const userRoomRef = doc(db, 'userRooms', user.uid, 'joined', roomId);
+  coreBatch.set(userRoomRef, {
+    roomId,
+    schoolName,
+    academicYear,
+    grade,
+    role: 'owner',
+    joinedAt: now,
+  });
+
+  try {
+    await coreBatch.commit();
+  } catch (error) {
+    if (!user.isAnonymous && user.emailVerified && isPermissionOrExistsError(error)) {
+      throw new RoomAlreadyExistsError(roomId, false);
+    }
+    handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}`);
+  }
+
+  // Batch 2: Initialize class sheets now that membership exists (1 rule lookup per class <= 12, stays under 20-call batch cap)
+  const classesBatch = writeBatch(db);
+  const classNow = serverTimestamp();
+  for (let c = 1; c <= classCount; c++) {
+    const classRef = doc(db, 'rooms', roomId, 'classes', `class_${c}`);
+    classesBatch.set(classRef, {
+      roomId,
+      classNumber: c,
+      teacherName: teachers[c - 1] ?? '',
+      status: 'not_started',
+      students: [],
+      updatedBy: user.uid,
+      updatedByName: displayName,
+      updatedAt: classNow,
+    });
+  }
+
+  try {
+    await classesBatch.commit();
+    return roomId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}/classes`);
+  }
+}
+
+export async function joinGradeRoom(
+  academicYear: number,
+  grade: number,
+  passcode: string,
+  user: User,
+  teacherNameOverride?: string,
+): Promise<{ roomId: string; ok: boolean; message?: string }> {
+  const cleanPass = passcode.replace(/[^0-9]/g, '').slice(0, 4);
+  if (!/^[0-9]{4}$/.test(cleanPass)) {
+    return { roomId: '', ok: false, message: '4자리 숫자 비밀번호를 정확히 입력해 주세요.' };
+  }
+
+  const roomId = buildRoomId(academicYear, grade, cleanPass);
+  const displayName =
+    clampString(
+      teacherNameOverride || user.displayName || user.email?.split('@')[0] || '담임교사',
+      60,
+    ) || '담임교사';
+
+  const memberRef = doc(db, 'rooms', roomId, 'members', user.uid);
+  let alreadyMember = false;
+  let existingRole: 'owner' | 'teacher' = 'teacher';
+
+  try {
+    const existingMemberSnap = await getDoc(memberRef);
+    if (existingMemberSnap.exists()) {
+      alreadyMember = true;
+      const mData = existingMemberSnap.data();
+      if (mData?.role === 'owner') {
+        existingRole = 'owner';
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `rooms/${roomId}/members/${user.uid}`);
+  }
+
+  if (!alreadyMember) {
+    try {
+      await setDoc(memberRef, {
+        uid: user.uid,
+        displayName,
+        role: 'teacher',
+        passcodeAttempt: cleanPass,
+        assignedHomeroom: 0,
+        joinedAt: serverTimestamp(),
+      });
+    } catch {
+      return {
+        roomId,
+        ok: false,
+        message: '해당 학년도·학년 방을 찾을 수 없거나 4자리 비밀번호가 일치하지 않습니다.',
+      };
+    }
+  }
+
+  // Fetch room metadata now that we are a verified member
+  const roomRef = doc(db, 'rooms', roomId);
+  let roomData: GradeRoom | null = null;
+  try {
+    const roomSnap = await getDoc(roomRef);
+    if (!roomSnap.exists()) {
+      return {
+        roomId,
+        ok: false,
+        message: '학년 방 정보를 불러올 수 없습니다.',
+      };
+    }
+    roomData = roomSnap.data() as GradeRoom;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `rooms/${roomId}`);
+  }
+
+  // Ensure userRooms shortcut exists
+  const userRoomRef = doc(db, 'userRooms', user.uid, 'joined', roomId);
+  try {
+    const existingShortcut = await getDoc(userRoomRef);
+    if (!existingShortcut.exists() && roomData) {
+      await setDoc(userRoomRef, {
+        roomId,
+        schoolName: clampString(roomData.schoolName || DEFAULT_SCHOOL_NAME, 60),
+        academicYear: roomData.academicYear,
+        grade: roomData.grade,
+        role: existingRole,
+        joinedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `userRooms/${user.uid}/joined/${roomId}`);
+  }
+
+  return { roomId, ok: true };
+}
+
+export function subscribeUserRooms(
+  user: User,
+  onData: (rooms: UserRoomRef[]) => void,
+  onError?: (err: Error) => void,
+  onLoaded?: () => void,
+): Unsubscribe {
+  const uid = user.uid;
+  const includeOwnedFromServer = !user.isAnonymous && Boolean(user.emailVerified);
+
+  const ownedMap = new Map<string, UserRoomRef>();
+  const joinedMap = new Map<string, UserRoomRef>();
+  let ownedLoaded = !includeOwnedFromServer;
+  let joinedLoaded = false;
+  let notifiedLoaded = false;
+
+  const emit = () => {
+    const merged = new Map<string, UserRoomRef>();
+
+    // 1. Authoritative rooms on the server owned by this Google account
+    for (const [roomId, ownedRef] of ownedMap.entries()) {
+      merged.set(roomId, ownedRef);
+    }
+
+    // 2. Rooms joined via invite/passcode shortcut
+    for (const [roomId, joinedRef] of joinedMap.entries()) {
+      if (merged.has(roomId)) continue;
+      // Skip stale owner shortcuts whose room no longer exists on the server
+      if (includeOwnedFromServer && ownedLoaded && joinedRef.role === 'owner') {
+        continue;
+      }
+      merged.set(roomId, joinedRef);
+    }
+
+    const list = Array.from(merged.values()).sort(
+      (a, b) =>
+        b.academicYear - a.academicYear ||
+        a.grade - b.grade ||
+        (a.passcode ?? '').localeCompare(b.passcode ?? '') ||
+        a.roomId.localeCompare(b.roomId),
+    );
+    onData(list);
+
+    if (!notifiedLoaded && ownedLoaded && joinedLoaded) {
+      notifiedLoaded = true;
+      onLoaded?.();
+    }
+  };
+
+  const unsubs: Unsubscribe[] = [];
+
+  if (includeOwnedFromServer) {
+    const ownedQuery = query(collection(db, 'rooms'), where('ownerId', '==', uid));
+    const unsubOwned = onSnapshot(
+      ownedQuery,
+      (snap) => {
+        ownedMap.clear();
+        snap.docs.forEach((d) => {
+          const r = d.data() as GradeRoom;
+          const roomId = r.roomId || d.id;
+          ownedMap.set(roomId, {
+            roomId,
+            schoolName: r.schoolName || DEFAULT_SCHOOL_NAME,
+            academicYear: r.academicYear,
+            grade: r.grade,
+            role: 'owner',
+            joinedAt: r.createdAt,
+            passcode: r.passcode,
+            classCount: r.classCount,
+            nextClassCount: r.nextClassCount,
+          });
+        });
+        ownedLoaded = true;
+        emit();
+      },
+      (error) => {
+        ownedLoaded = true;
+        emit();
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'rooms');
+        } catch (e) {
+          if (onError && e instanceof Error) onError(e);
+        }
+      },
+    );
+    unsubs.push(unsubOwned);
+  }
+
+  const joinedPath = `userRooms/${uid}/joined`;
+  const unsubJoined = onSnapshot(
+    collection(db, 'userRooms', uid, 'joined'),
+    (snap) => {
+      joinedMap.clear();
+      snap.docs.forEach((d) => {
+        const refData = d.data() as UserRoomRef;
+        const roomId = refData.roomId || d.id;
+        joinedMap.set(roomId, { ...refData, roomId });
+      });
+      joinedLoaded = true;
+      emit();
+    },
+    (error) => {
+      joinedLoaded = true;
+      emit();
+      try {
+        handleFirestoreError(error, OperationType.LIST, joinedPath);
+      } catch (e) {
+        if (onError && e instanceof Error) onError(e);
+      }
+    },
+  );
+  unsubs.push(unsubJoined);
+
+  return () => {
+    unsubs.forEach((fn) => fn());
+  };
+}
+
+export function subscribeGradeRoom(
+  roomId: string,
+  onData: (room: GradeRoom | null) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const path = `rooms/${roomId}`;
+  return onSnapshot(
+    doc(db, 'rooms', roomId),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as GradeRoom) : null);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (e) {
+        if (onError && e instanceof Error) onError(e);
+      }
+    },
+  );
+}
+
+export function subscribeClassSheets(
+  roomId: string,
+  classCount: number,
+  onData: (sheets: ClassSheet[]) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const sheetMap = new Map<number, ClassSheet>();
+  const unsubs: Unsubscribe[] = [];
+
+  const emit = () => {
+    const ordered: ClassSheet[] = [];
+    for (let c = 1; c <= classCount; c++) {
+      const existingSheet = sheetMap.get(c);
+      if (existingSheet) {
+        ordered.push(existingSheet);
+      }
+    }
+    onData(ordered);
+  };
+
+  for (let c = 1; c <= classCount; c++) {
+    const classId = `class_${c}`;
+    const path = `rooms/${roomId}/classes/${classId}`;
+    const unsub = onSnapshot(
+      doc(db, 'rooms', roomId, 'classes', classId),
+      (snap) => {
+        if (snap.exists()) {
+          sheetMap.set(c, snap.data() as ClassSheet);
+        }
+        emit();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (e) {
+          if (onError && e instanceof Error) onError(e);
+        }
+      },
+    );
+    unsubs.push(unsub);
+  }
+
+  return () => {
+    unsubs.forEach((fn) => fn());
+  };
+}
+
+export async function updateRoomConfig(
+  room: GradeRoom,
+  updates: {
+    schoolName?: string;
+    maxStudentsPerClass: number;
+    classCount?: number;
+    nextClassCount: number;
+    homeroomTeachers: string[];
+    considerationTags: string[];
+  },
+  user: User,
+  existingSheets: ClassSheet[],
+): Promise<void> {
+  const isOwner = room.ownerId === user.uid;
+  const maxStudentsPerClass = Math.min(45, Math.max(1, Math.floor(updates.maxStudentsPerClass)));
+  const nextClassCount = Math.min(12, Math.max(1, Math.floor(updates.nextClassCount)));
+  const targetClassCount =
+    isOwner && updates.classCount
+      ? Math.min(12, Math.max(1, Math.floor(updates.classCount)))
+      : room.classCount;
+  const nextSchoolName =
+    isOwner && typeof updates.schoolName === 'string'
+      ? clampString(updates.schoolName, 60)
+      : '';
+
+  const teachers: string[] = [];
+  for (let i = 0; i < targetClassCount; i++) {
+    teachers.push(clampString(updates.homeroomTeachers[i] ?? '', 60));
+  }
+
+  const tags = updates.considerationTags
+    .map((t) => clampString(t, 40))
+    .filter(Boolean)
+    .slice(0, 30);
+  if (tags.length === 0) {
+    tags.push('특수학급');
+  }
+
+  const displayName = clampString(user.displayName || user.email?.split('@')[0] || '선생님', 60) || '선생님';
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  const roomRef = doc(db, 'rooms', room.roomId);
+  const roomPatch: Record<string, unknown> = {
+    maxStudentsPerClass,
+    nextClassCount,
+    homeroomTeachers: teachers,
+    considerationTags: tags,
+    updatedAt: now,
+  };
+  if (isOwner) {
+    roomPatch.classCount = targetClassCount;
+    if (nextSchoolName.length >= 1) {
+      roomPatch.schoolName = nextSchoolName;
+    }
+  }
+  batch.update(roomRef, roomPatch);
+
+  // Sync teacher names onto existing class sheets, reset out-of-range assignments if nextClassCount shrank, & create newly added class sheets
+  for (let c = 1; c <= targetClassCount; c++) {
+    const classRef = doc(db, 'rooms', room.roomId, 'classes', `class_${c}`);
+    const existing = existingSheets.find((s) => s.classNumber === c);
+    if (existing) {
+      const teacherChanged = existing.teacherName !== (teachers[c - 1] ?? '');
+      const hasOrphanedAssignment = existing.students.some(
+        (s) => s.assignedClass > nextClassCount,
+      );
+      if (teacherChanged || hasOrphanedAssignment) {
+        const patch: Record<string, unknown> = {
+          teacherName: teachers[c - 1] ?? '',
+          updatedBy: user.uid,
+          updatedByName: displayName,
+          updatedAt: now,
+        };
+        if (hasOrphanedAssignment) {
+          patch.students = existing.students
+            .slice(0, 45)
+            .map((s, idx) =>
+              sanitizeStudent(
+                s.assignedClass > nextClassCount ? { ...s, assignedClass: 0 } : s,
+                c,
+                idx,
+              ),
+            );
+        }
+        batch.update(classRef, patch);
+      }
+    } else {
+      batch.set(classRef, {
+        roomId: room.roomId,
+        classNumber: c,
+        teacherName: teachers[c - 1] ?? '',
+        status: 'not_started',
+        students: [],
+        updatedBy: user.uid,
+        updatedByName: displayName,
+        updatedAt: now,
+      });
+    }
+  }
+
+  // Delete orphaned class sheets if owner reduced classCount
+  if (isOwner && targetClassCount < room.classCount) {
+    for (let c = targetClassCount + 1; c <= room.classCount; c++) {
+      const orphanRef = doc(db, 'rooms', room.roomId, 'classes', `class_${c}`);
+      batch.delete(orphanRef);
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomId}`);
+  }
+}
+
+export async function removeRoomMember(roomId: string, targetUid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'rooms', roomId, 'members', targetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/members/${targetUid}`);
+  }
+}
+
+export async function saveClassSheet(
+  roomId: string,
+  classSheet: ClassSheet,
+  user: User,
+): Promise<void> {
+  const displayName = clampString(user.displayName || user.email?.split('@')[0] || '선생님', 60) || '선생님';
+  const cleanStudents = classSheet.students
+    .slice(0, 45)
+    .map((s, idx) => sanitizeStudent(s, classSheet.classNumber, idx));
+
+  const classRef = doc(db, 'rooms', roomId, 'classes', `class_${classSheet.classNumber}`);
+
+  try {
+    await updateDoc(classRef, {
+      teacherName: clampString(classSheet.teacherName, 60),
+      status: classSheet.status,
+      students: cleanStudents,
+      updatedBy: user.uid,
+      updatedByName: displayName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `rooms/${roomId}/classes/class_${classSheet.classNumber}`,
+    );
+  }
+}
+
+export async function batchSaveAllClassSheets(
+  roomId: string,
+  sheets: ClassSheet[],
+  user: User,
+): Promise<void> {
+  const displayName = clampString(user.displayName || user.email?.split('@')[0] || '선생님', 60) || '선생님';
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  for (const sheet of sheets) {
+    const cleanStudents = sheet.students
+      .slice(0, 45)
+      .map((s, idx) => sanitizeStudent(s, sheet.classNumber, idx));
+    const classRef = doc(db, 'rooms', roomId, 'classes', `class_${sheet.classNumber}`);
+    batch.update(classRef, {
+      teacherName: clampString(sheet.teacherName, 60),
+      status: sheet.status,
+      students: cleanStudents,
+      updatedBy: user.uid,
+      updatedByName: displayName,
+      updatedAt: now,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `rooms/${roomId}/classes`);
+  }
+}
+
+export async function removeUserRoomShortcut(uid: string, roomId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'userRooms', uid, 'joined', roomId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `userRooms/${uid}/joined/${roomId}`);
+  }
+}
+
+export async function deleteGradeRoom(roomId: string, user: User): Promise<void> {
+  if (user.isAnonymous) {
+    throw new Error('방 개설자(Google 계정)만 학년 방을 삭제할 수 있습니다.');
+  }
+
+  const roomRef = doc(db, 'rooms', roomId);
+  const shortcutRef = doc(db, 'userRooms', user.uid, 'joined', roomId);
+
+  let roomSnap;
+  try {
+    roomSnap = await getDoc(roomRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `rooms/${roomId}`);
+    return;
+  }
+
+  if (!roomSnap.exists()) {
+    try {
+      await deleteDoc(shortcutRef);
+    } catch {
+      // ignore if shortcut already removed
+    }
+    return;
+  }
+
+  const roomData = roomSnap.data() as GradeRoom;
+  if (roomData.ownerId !== user.uid) {
+    throw new Error('방 개설자만 학년 방을 영구 삭제할 수 있습니다.');
+  }
+
+  // Batch 1: Delete all class sheets (class_1..12) while parent room doc still exists for owner check
+  const classCountToClear = Math.min(12, Math.max(12, Number(roomData.classCount) || 12));
+  const classBatch = writeBatch(db);
+  for (let c = 1; c <= classCountToClear; c++) {
+    classBatch.delete(doc(db, 'rooms', roomId, 'classes', `class_${c}`));
+  }
+
+  try {
+    await classBatch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/classes`);
+  }
+
+  // Batch 2: Atomically remove owner membership, owner room shortcut, and the room document itself
+  const roomBatch = writeBatch(db);
+  roomBatch.delete(doc(db, 'rooms', roomId, 'members', user.uid));
+  roomBatch.delete(shortcutRef);
+  roomBatch.delete(roomRef);
+
+  try {
+    await roomBatch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}`);
+  }
+}

@@ -1,0 +1,1881 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ClipboardPaste,
+  FileSpreadsheet,
+  ListOrdered,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  getGradeLabel,
+  getStudentRosterFields,
+  hasTransferNote,
+  isTransferStudent,
+  isTransferTag,
+  type ClassSheet,
+  type ClassStatus,
+  type GradeAnalysis,
+  type GradeRoom,
+  type StudentRecord,
+} from '../types/classAssignment';
+import {
+  cleanCellText,
+  matchesSeparationTarget,
+  parsePastedStudents,
+  parseUploadedExcelFile,
+} from '../lib/assignmentEngine';
+import { saveClassSheet } from '../lib/roomService';
+import { ConfirmDialog } from './ConfirmDialog';
+
+interface ClassInputViewProps {
+  room: GradeRoom;
+  sheets: ClassSheet[];
+  analysis: GradeAnalysis;
+  selectedClass: number;
+  onSelectClass: (classNumber: number) => void;
+  user: User;
+  onNotify: (msg: string) => void;
+  onGoToDashboard: () => void;
+}
+
+const STATUS_LABEL: Record<ClassStatus, string> = {
+  not_started: '대기',
+  in_progress: '작성중',
+  completed: '완료',
+};
+
+const MAX_CLASS_STUDENTS = 45;
+
+function hydrateStudent(s: StudentRecord): StudentRecord {
+  const f = getStudentRosterFields(s);
+  return {
+    ...s,
+    addressApt: f.addressApt,
+    addressDetail: f.addressDetail,
+    cohabitingStudent: f.cohabitingStudent,
+    guardian1: f.guardian1,
+    guardian1Phone: f.guardian1Phone,
+    guardian2: f.guardian2,
+    guardian2Phone: f.guardian2Phone,
+    parentPhone: f.guardian1Phone || f.guardian2Phone,
+    address: [f.addressApt, f.addressDetail].filter(Boolean).join(' '),
+    isTransferredOut: isTransferStudent(s),
+  };
+}
+
+const MAX_SEPARATION_TARGETS = 10;
+
+function formatSeparationToken(student: StudentRecord): string {
+  return `${student.currentClass}-${student.studentNumber} ${student.name.trim()}`;
+}
+
+function parseSeparationText(raw: string): string[] {
+  return raw
+    .split(/[,/]/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function buildSheetSignature(sheet: ClassSheet | undefined, fallbackTeacher: string): string {
+  if (!sheet) return '';
+  return JSON.stringify({
+    updatedAt: sheet.updatedAt,
+    status: sheet.status,
+    teacher: sheet.teacherName || fallbackTeacher,
+    count: sheet.students.length,
+    students: sheet.students,
+  });
+}
+
+export function ClassInputView({
+  room,
+  sheets,
+  analysis,
+  selectedClass,
+  onSelectClass,
+  user,
+  onNotify,
+  onGoToDashboard,
+}: ClassInputViewProps) {
+  const activeSheet = useMemo(
+    () => sheets.find((s) => s.classNumber === selectedClass),
+    [sheets, selectedClass],
+  );
+
+  const [draftStudents, setDraftStudents] = useState<StudentRecord[]>([]);
+  const [draftTeacher, setDraftTeacher] = useState('');
+  const [isDirty, setIsDirty] = useState(false);
+  const [hasRemoteUpdate, setHasRemoteUpdate] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Raw draft text map so clearing digits doesn't fight the cursor
+  const [numTextById, setNumTextById] = useState<Record<string, string>>({});
+  const [highlightedEmptyIds, setHighlightedEmptyIds] = useState<Set<string>>(new Set());
+
+  const [showPlaceholders, setShowPlaceholders] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.localStorage.getItem('sindong_show_input_hints') !== 'false';
+  });
+
+  const handleTogglePlaceholders = (checked: boolean) => {
+    setShowPlaceholders(checked);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('sindong_show_input_hints', String(checked));
+    }
+  };
+
+  // Modals & confirmations
+  const [editingTagStudentId, setEditingTagStudentId] = useState<string | null>(null);
+  const [editingSepStudentId, setEditingSepStudentId] = useState<string | null>(null);
+  const [sepPickerClassTab, setSepPickerClassTab] = useState<number>(selectedClass);
+  const [sepPickerSearch, setSepPickerSearch] = useState('');
+  const [sepManualInput, setSepManualInput] = useState('');
+  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteMode, setPasteMode] = useState<'append' | 'replace'>('replace');
+
+  const [pendingClassSwitch, setPendingClassSwitch] = useState<number | null>(null);
+  const [pendingDeleteStudent, setPendingDeleteStudent] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [pendingSaveStatus, setPendingSaveStatus] = useState<ClassStatus | null>(null);
+  const [pendingExcelImport, setPendingExcelImport] = useState<{
+    fileName: string;
+    students: StudentRecord[];
+  } | null>(null);
+  const [confirmResetClassOpen, setConfirmResetClassOpen] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedClassKeyRef = useRef<string>('');
+  const loadedSigRef = useRef<string>('');
+
+  const fallbackTeacher = room.homeroomTeachers[selectedClass - 1] || '';
+  const remoteSig = useMemo(
+    () => buildSheetSignature(activeSheet, fallbackTeacher),
+    [activeSheet, fallbackTeacher],
+  );
+
+  const syncFromActiveSheet = () => {
+    if (!activeSheet) return;
+    setDraftStudents(activeSheet.students.map(hydrateStudent));
+    setDraftTeacher(activeSheet.teacherName || fallbackTeacher);
+    setNumTextById({});
+    setHighlightedEmptyIds(new Set());
+    setIsDirty(false);
+    setHasRemoteUpdate(false);
+    setEditingTagStudentId(null);
+    setEditingSepStudentId(null);
+    setConfirmResetClassOpen(false);
+    loadedClassKeyRef.current = `${room.roomId}:${selectedClass}`;
+    loadedSigRef.current = remoteSig;
+  };
+
+  useEffect(() => {
+    if (!activeSheet) return;
+    const classKey = `${room.roomId}:${selectedClass}`;
+    if (loadedClassKeyRef.current !== classKey) {
+      syncFromActiveSheet();
+      return;
+    }
+    if (remoteSig === loadedSigRef.current) return;
+
+    if (isDirty) {
+      setHasRemoteUpdate(true);
+    } else {
+      syncFromActiveSheet();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSheet, room.roomId, selectedClass, remoteSig, isDirty]);
+
+  // Close open modals with Escape key
+  useEffect(() => {
+    if (!editingTagStudentId && !editingSepStudentId && !pasteModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingSepStudentId) setEditingSepStudentId(null);
+        else if (editingTagStudentId) setEditingTagStudentId(null);
+        else if (pasteModalOpen) setPasteModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingTagStudentId, editingSepStudentId, pasteModalOpen]);
+
+  const pastePreview = useMemo(() => {
+    if (!pasteText.trim()) return { students: [], cleanedLineBreaks: 0 };
+    return parsePastedStudents(
+      pasteText,
+      selectedClass,
+      room.considerationTags,
+      pasteMode === 'append' ? draftStudents.length + 1 : 1,
+    );
+  }, [pasteText, selectedClass, room.considerationTags, pasteMode, draftStudents.length]);
+
+  const pasteOverflowCount = useMemo(() => {
+    const totalAfter =
+      pasteMode === 'replace'
+        ? pastePreview.students.length
+        : draftStudents.length + pastePreview.students.length;
+    return Math.max(0, totalAfter - MAX_CLASS_STUDENTS);
+  }, [pasteMode, pastePreview.students.length, draftStudents.length]);
+
+  const handleRequestClassTab = (targetClass: number) => {
+    if (targetClass === selectedClass) return;
+    if (isDirty) {
+      setPendingClassSwitch(targetClass);
+      return;
+    }
+    onSelectClass(targetClass);
+  };
+
+  const handleAddStudent = () => {
+    if (draftStudents.length >= MAX_CLASS_STUDENTS) {
+      onNotify(`학급당 최대 인원(${MAX_CLASS_STUDENTS}명)에 도달했습니다.`);
+      return;
+    }
+    const nextNum =
+      draftStudents.length > 0
+        ? Math.max(...draftStudents.map((s) => s.studentNumber)) + 1
+        : 1;
+    const newStudent: StudentRecord = {
+      id: `c${selectedClass}_n${nextNum}_${Date.now()}`,
+      studentNumber: nextNum,
+      currentClass: selectedClass,
+      name: '',
+      gender: '남',
+      assignedClass: 0,
+      addressApt: '',
+      addressDetail: '',
+      cohabitingStudent: '',
+      guardian1: '',
+      guardian1Phone: '',
+      guardian2: '',
+      guardian2Phone: '',
+      considerations: [],
+      separationTargets: [],
+      parentPhone: '',
+      address: '',
+      note: '',
+      isTransferredOut: false,
+      isOutOfQuota: false,
+    };
+    setDraftStudents([...draftStudents, newStudent]);
+    setIsDirty(true);
+  };
+
+  const updateStudent = (id: string, patch: Partial<StudentRecord>) => {
+    setDraftStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const next = { ...s, ...patch };
+        const apt = (next.addressApt ?? '').trim();
+        const detail = (next.addressDetail ?? '').trim();
+        next.address = [apt, detail].filter(Boolean).join(' ');
+        next.parentPhone = (next.guardian1Phone ?? '').trim() || (next.guardian2Phone ?? '').trim();
+        if (patch.note !== undefined) {
+          const prevHadTransferNote = hasTransferNote(s.note);
+          const nextHasTransferNote = hasTransferNote(next.note);
+          if (nextHasTransferNote) {
+            next.isTransferredOut = true;
+          } else if (prevHadTransferNote) {
+            next.isTransferredOut = next.considerations.some(isTransferTag);
+          }
+        }
+        return next;
+      }),
+    );
+    if (patch.name !== undefined && patch.name.trim().length > 0) {
+      setHighlightedEmptyIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+    setIsDirty(true);
+  };
+
+  const commitStudentNumber = (student: StudentRecord) => {
+    const raw = numTextById[student.id];
+    if (raw === undefined) return;
+    const parsed = Number.parseInt(raw, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.min(99, Math.max(1, parsed))
+      : student.studentNumber || 1;
+    updateStudent(student.id, { studentNumber: clamped });
+    setNumTextById((prev) => {
+      const next = { ...prev };
+      delete next[student.id];
+      return next;
+    });
+  };
+
+  const buildNormalizedDrafts = (): StudentRecord[] => {
+    return draftStudents.map((s) => {
+      let studentNumber = s.studentNumber;
+      if (numTextById[s.id] !== undefined) {
+        const parsed = Number.parseInt(numTextById[s.id], 10);
+        if (Number.isFinite(parsed)) {
+          studentNumber = Math.min(99, Math.max(1, parsed));
+        }
+      }
+      return {
+        ...s,
+        studentNumber,
+      };
+    });
+  };
+
+  const openSeparationPicker = (studentId: string) => {
+    setEditingSepStudentId(studentId);
+    setSepPickerClassTab(selectedClass);
+    setSepPickerSearch('');
+    setSepManualInput('');
+  };
+
+  const toggleSeparationStudent = (sourceId: string, candidate: StudentRecord) => {
+    if (sourceId === candidate.id) return;
+    let limitReached = false;
+    setDraftStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== sourceId) return s;
+        const alreadyMatches = s.separationTargets.some((t) =>
+          matchesSeparationTarget(candidate, t),
+        );
+        if (alreadyMatches) {
+          return {
+            ...s,
+            separationTargets: s.separationTargets.filter(
+              (t) => !matchesSeparationTarget(candidate, t),
+            ),
+          };
+        }
+        if (s.separationTargets.length >= MAX_SEPARATION_TARGETS) {
+          limitReached = true;
+          return s;
+        }
+        const token = formatSeparationToken(candidate);
+        return {
+          ...s,
+          separationTargets: [...s.separationTargets, token],
+        };
+      }),
+    );
+    if (limitReached) {
+      onNotify(`분리요청 학생은 최대 ${MAX_SEPARATION_TARGETS}명까지 지정할 수 있습니다.`);
+    } else {
+      setIsDirty(true);
+    }
+  };
+
+  const removeSeparationTarget = (sourceId: string, targetToRemove: string) => {
+    setDraftStudents((prev) =>
+      prev.map((s) =>
+        s.id === sourceId
+          ? {
+              ...s,
+              separationTargets: s.separationTargets.filter((t) => t !== targetToRemove),
+            }
+          : s,
+      ),
+    );
+    setIsDirty(true);
+  };
+
+  const clearSeparationTargets = (sourceId: string) => {
+    setDraftStudents((prev) =>
+      prev.map((s) => (s.id === sourceId ? { ...s, separationTargets: [] } : s)),
+    );
+    setIsDirty(true);
+  };
+
+  const addManualSeparationTargets = (sourceId: string) => {
+    const tokens = parseSeparationText(sepManualInput);
+    if (tokens.length === 0) return;
+    let limitReached = false;
+    setDraftStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== sourceId) return s;
+        const next = [...s.separationTargets];
+        for (const token of tokens) {
+          if (next.includes(token)) continue;
+          if (next.length >= MAX_SEPARATION_TARGETS) {
+            limitReached = true;
+            break;
+          }
+          next.push(token);
+        }
+        return { ...s, separationTargets: next };
+      }),
+    );
+    setSepManualInput('');
+    setIsDirty(true);
+    if (limitReached) {
+      onNotify(`분리요청 학생은 최대 ${MAX_SEPARATION_TARGETS}명까지 지정할 수 있습니다.`);
+    }
+  };
+
+  const toggleStudentTag = (id: string, tag: string) => {
+    setDraftStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const exists = s.considerations.includes(tag);
+        const nextTags = exists
+          ? s.considerations.filter((t) => t !== tag)
+          : [...s.considerations, tag];
+        const nextHasTransferTag = nextTags.some(isTransferTag);
+        const nextHasTransferNote = hasTransferNote(s.note);
+        const nextIsTransferredOut =
+          exists && isTransferTag(tag)
+            ? nextHasTransferTag || nextHasTransferNote
+            : Boolean(s.isTransferredOut || nextHasTransferTag || nextHasTransferNote);
+        return {
+          ...s,
+          considerations: nextTags,
+          isTransferredOut: nextIsTransferredOut,
+          isOutOfQuota: nextTags.includes('정원외관리'),
+        };
+      }),
+    );
+    setIsDirty(true);
+  };
+
+  const confirmRemoveStudent = () => {
+    if (!pendingDeleteStudent) return;
+    const targetId = pendingDeleteStudent.id;
+    setDraftStudents((prev) => prev.filter((s) => s.id !== targetId));
+    setNumTextById((prev) => {
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    if (editingSepStudentId === targetId) setEditingSepStudentId(null);
+    if (editingTagStudentId === targetId) setEditingTagStudentId(null);
+    setIsDirty(true);
+    setPendingDeleteStudent(null);
+  };
+
+  const handleResetClassStudents = async () => {
+    setConfirmResetClassOpen(false);
+    if (!activeSheet) {
+      setDraftStudents([]);
+      setNumTextById({});
+      setHighlightedEmptyIds(new Set());
+      setEditingTagStudentId(null);
+      setEditingSepStudentId(null);
+      setIsDirty(true);
+      onNotify(`${selectedClass}반 학생 명부를 초기화했습니다.`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await saveClassSheet(
+        room.roomId,
+        {
+          ...activeSheet,
+          teacherName: draftTeacher.trim(),
+          status: 'not_started',
+          students: [],
+        },
+        user,
+      );
+      setDraftStudents([]);
+      setNumTextById({});
+      setHighlightedEmptyIds(new Set());
+      setEditingTagStudentId(null);
+      setEditingSepStudentId(null);
+      setIsDirty(false);
+      setHasRemoteUpdate(false);
+      onNotify(`${selectedClass}반 학생 명부를 초기화했습니다.`);
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? `${selectedClass}반 초기화 실패: ${err.message}`
+          : `${selectedClass}반 초기화에 실패했습니다.`,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAutoCleanup = () => {
+    const normalized = buildNormalizedDrafts();
+    let cleanedCount = 0;
+    const next = normalized.map((s, idx) => {
+      const cleanName = cleanCellText(s.name);
+      const cleanApt = cleanCellText(s.addressApt ?? '');
+      const cleanDetail = cleanCellText(s.addressDetail ?? '');
+      const cleanCohab = cleanCellText(s.cohabitingStudent ?? '');
+      const cleanG1 = cleanCellText(s.guardian1 ?? '');
+      const cleanG1Phone = cleanCellText(s.guardian1Phone ?? '');
+      const cleanG2 = cleanCellText(s.guardian2 ?? '');
+      const cleanG2Phone = cleanCellText(s.guardian2Phone ?? '');
+      const cleanNote = cleanCellText(s.note);
+
+      if (
+        cleanName !== s.name ||
+        cleanApt !== (s.addressApt ?? '') ||
+        cleanDetail !== (s.addressDetail ?? '') ||
+        cleanCohab !== (s.cohabitingStudent ?? '') ||
+        cleanG1 !== (s.guardian1 ?? '') ||
+        cleanG1Phone !== (s.guardian1Phone ?? '') ||
+        cleanG2 !== (s.guardian2 ?? '') ||
+        cleanG2Phone !== (s.guardian2Phone ?? '') ||
+        cleanNote !== s.note
+      ) {
+        cleanedCount++;
+      }
+
+      return {
+        ...s,
+        studentNumber: idx + 1,
+        name: cleanName,
+        addressApt: cleanApt,
+        addressDetail: cleanDetail,
+        cohabitingStudent: cleanCohab,
+        guardian1: cleanG1,
+        guardian1Phone: cleanG1Phone,
+        guardian2: cleanG2,
+        guardian2Phone: cleanG2Phone,
+        parentPhone: cleanG1Phone || cleanG2Phone,
+        address: [cleanApt, cleanDetail].filter(Boolean).join(' '),
+        note: cleanNote,
+      };
+    });
+    setDraftStudents(next);
+    setNumTextById({});
+    setIsDirty(true);
+    onNotify(
+      cleanedCount > 0
+        ? `번호 재정렬 및 ${cleanedCount}건의 줄바꿈·공백을 정리했습니다.`
+        : '학생 번호(1번~)를 순서대로 정리했습니다.',
+    );
+  };
+
+  const handleApplyPaste = () => {
+    if (pastePreview.students.length === 0) {
+      onNotify('붙여넣기 데이터에서 학생 정보를 인식하지 못했습니다.');
+      return;
+    }
+    const base = pasteMode === 'replace' ? [] : buildNormalizedDrafts();
+    const availableSlots = Math.max(0, MAX_CLASS_STUDENTS - base.length);
+    const toAdd = pastePreview.students.slice(0, availableSlots);
+    const dropped = pastePreview.students.length - toAdd.length;
+    const merged = [...base, ...toAdd].map(hydrateStudent);
+
+    setDraftStudents(merged);
+    setNumTextById({});
+    setIsDirty(true);
+    setPasteModalOpen(false);
+    setPasteText('');
+
+    if (dropped > 0) {
+      onNotify(
+        `최대 ${MAX_CLASS_STUDENTS}명 제한으로 ${toAdd.length}명 반영 (${dropped}명 제외).`,
+      );
+    } else {
+      onNotify(
+        `${toAdd.length}명을 반영했습니다${
+          pastePreview.cleanedLineBreaks > 0
+            ? ` (줄바꿈 ${pastePreview.cleanedLineBreaks}건 정제)`
+            : ''
+        }.`,
+      );
+    }
+  };
+
+  const applyImportedExcel = (
+    fileName: string,
+    imported: StudentRecord[],
+    mode: 'replace' | 'append',
+  ) => {
+    const base = mode === 'replace' ? [] : buildNormalizedDrafts();
+    const availableSlots = Math.max(0, MAX_CLASS_STUDENTS - base.length);
+    const toAdd = imported.slice(0, availableSlots).map((s, idx) =>
+      hydrateStudent({
+        ...s,
+        studentNumber: mode === 'append' ? base.length + idx + 1 : s.studentNumber,
+      }),
+    );
+    const dropped = imported.length - toAdd.length;
+    setDraftStudents([...base, ...toAdd]);
+    setNumTextById({});
+    setIsDirty(true);
+    setPendingExcelImport(null);
+
+    if (dropped > 0) {
+      onNotify(
+        `${fileName}: 최대 ${MAX_CLASS_STUDENTS}명 제한으로 ${toAdd.length}명 반영 (${dropped}명 제외).`,
+      );
+    } else {
+      onNotify(`${fileName}에서 ${toAdd.length}명을 불러왔습니다.`);
+    }
+  };
+
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const imported = await parseUploadedExcelFile(
+        file,
+        selectedClass,
+        room.considerationTags,
+      );
+      if (imported.length === 0) {
+        onNotify('엑셀 파일에서 학생 행을 찾지 못했습니다.');
+      } else if (draftStudents.length > 0) {
+        setPendingExcelImport({ fileName: file.name, students: imported });
+      } else {
+        applyImportedExcel(file.name, imported, 'replace');
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : '엑셀 파일 파싱 중 오류가 발생했습니다.',
+      );
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const executePersistSheet = async (
+    targetStatus: ClassStatus,
+    normalizedStudents: StudentRecord[],
+  ): Promise<boolean> => {
+    if (!activeSheet) return false;
+    const validStudents = normalizedStudents.filter((s) => s.name.trim().length > 0);
+    setSaving(true);
+    try {
+      await saveClassSheet(
+        room.roomId,
+        {
+          ...activeSheet,
+          teacherName: draftTeacher.trim(),
+          status: targetStatus,
+          students: validStudents,
+        },
+        user,
+      );
+      setDraftStudents(validStudents);
+      setNumTextById({});
+      setHighlightedEmptyIds(new Set());
+      setIsDirty(false);
+      setHasRemoteUpdate(false);
+      if (targetStatus === 'completed') {
+        onNotify(`${selectedClass}반(${validStudents.length}명) 입력을 완료했습니다.`);
+      } else {
+        onNotify(`${selectedClass}반(${validStudents.length}명) 임시 저장했습니다.`);
+      }
+      return true;
+    } catch (err) {
+      onNotify(err instanceof Error ? `저장 실패: ${err.message}` : '저장에 실패했습니다.');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const requestPersistSheet = (targetStatus: ClassStatus) => {
+    const normalized = buildNormalizedDrafts();
+    const emptyIds = normalized.filter((s) => !s.name.trim()).map((s) => s.id);
+    if (emptyIds.length > 0) {
+      setHighlightedEmptyIds(new Set(emptyIds));
+      setPendingSaveStatus(targetStatus);
+      return;
+    }
+    void executePersistSheet(targetStatus, normalized);
+  };
+
+  const editingTagStudent = useMemo(
+    () => draftStudents.find((s) => s.id === editingTagStudentId) || null,
+    [draftStudents, editingTagStudentId],
+  );
+
+  const editingSepStudent = useMemo(
+    () => draftStudents.find((s) => s.id === editingSepStudentId) || null,
+    [draftStudents, editingSepStudentId],
+  );
+
+  // Live student lists per class for the click-to-select separation picker (uses unsaved drafts for active class)
+  const gradeStudentsByClass = useMemo(() => {
+    return Array.from({ length: room.classCount }, (_, idx) => {
+      const classNumber = idx + 1;
+      const sh = sheets.find((s) => s.classNumber === classNumber);
+      const teacherName =
+        classNumber === selectedClass
+          ? draftTeacher || room.homeroomTeachers[idx] || ''
+          : sh?.teacherName || room.homeroomTeachers[idx] || '';
+      const rawList =
+        classNumber === selectedClass
+          ? draftStudents.map((s) => {
+              const rawNum = numTextById[s.id];
+              const parsed = rawNum !== undefined ? Number.parseInt(rawNum, 10) : NaN;
+              return {
+                ...s,
+                currentClass: classNumber,
+                studentNumber: Number.isFinite(parsed)
+                  ? Math.min(99, Math.max(1, parsed))
+                  : s.studentNumber,
+              };
+            })
+          : (sh?.students ?? []).map((s) => ({ ...s, currentClass: classNumber }));
+      const students = rawList
+        .filter((s) => s.name.trim().length > 0)
+        .sort((a, b) => a.studentNumber - b.studentNumber);
+      return { classNumber, teacherName, students };
+    });
+  }, [room.classCount, room.homeroomTeachers, sheets, selectedClass, draftTeacher, draftStudents, numTextById]);
+
+  const allGradePickerStudents = useMemo(
+    () => gradeStudentsByClass.flatMap((g) => g.students),
+    [gradeStudentsByClass],
+  );
+
+  const visibleSepPickerStudents = useMemo(() => {
+    const q = sepPickerSearch.trim().toLowerCase();
+    if (q) {
+      return allGradePickerStudents.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          `${s.currentClass}-${s.studentNumber}`.includes(q) ||
+          `${s.currentClass}반`.includes(q) ||
+          `${s.studentNumber}번`.includes(q),
+      );
+    }
+    return gradeStudentsByClass.find((g) => g.classNumber === sepPickerClassTab)?.students ?? [];
+  }, [sepPickerSearch, allGradePickerStudents, gradeStudentsByClass, sepPickerClassTab]);
+
+  const classHomonyms = useMemo(() => {
+    return draftStudents.filter((s) => analysis.homonymNames.has(s.name.trim()));
+  }, [draftStudents, analysis.homonymNames]);
+
+  const maleCount = draftStudents.filter((s) => s.gender === '남').length;
+  const femaleCount = draftStudents.filter((s) => s.gender === '여').length;
+  const transferCount = draftStudents.filter(isTransferStudent).length;
+
+  const cellInputClass =
+    'w-full h-[var(--control-h)] px-[var(--cell-px)] rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 transition-colors duration-150';
+
+  return (
+    <div className="w-full space-y-5">
+      {/* Header & Save Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl font-bold tracking-tight text-[var(--color-text-primary)]">
+            우리 반 자료 입력 · {getGradeLabel(room.grade)} {selectedClass}반
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-secondary)] mt-1">
+            <span>담임 {draftTeacher || '미지정'}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num">
+              재적 {maleCount + femaleCount}명 (남 {maleCount} / 여 {femaleCount})
+            </span>
+            {transferCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono-num text-[var(--color-warning)] font-medium">
+                  전출예정 {transferCount}명
+                </span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                activeSheet?.status === 'completed'
+                  ? 'text-[var(--color-success)] font-medium'
+                  : 'text-[var(--color-text-secondary)]'
+              }
+            >
+              {activeSheet ? STATUS_LABEL[activeSheet.status] : '로딩중'}
+            </span>
+            {isDirty && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[var(--color-warning)] font-semibold">
+                  미저장
+                </span>
+              </>
+            )}
+            {hasRemoteUpdate && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={syncFromActiveSheet}
+                  className="inline-flex items-center gap-1 text-[var(--color-primary)] font-semibold hover:underline cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  외부 변경됨 · 불러오기
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => requestPersistSheet('in_progress')}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            임시 저장
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => requestPersistSheet('completed')}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            {saving ? '반영 중...' : `${selectedClass}반 입력 완료`}
+          </button>
+        </div>
+      </div>
+
+      {/* Class Tabs & Utility Tools */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[var(--color-surface)] p-2 rounded-xl border border-[var(--color-border)]">
+        <div className="flex flex-wrap items-center gap-1">
+          {Array.from({ length: room.classCount }, (_, idx) => {
+            const cNum = idx + 1;
+            const sh = sheets.find((s) => s.classNumber === cNum);
+            const isSelected = selectedClass === cNum;
+            const teacher = sh?.teacherName || room.homeroomTeachers[idx] || '';
+            const count = sh?.students.length ?? 0;
+            const status = sh?.status ?? 'not_started';
+
+            return (
+              <button
+                key={cNum}
+                type="button"
+                onClick={() => handleRequestClassTab(cNum)}
+                className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                  isSelected
+                    ? 'bg-[#0062CC] text-white'
+                    : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                <span className="font-semibold">{cNum}반</span>
+                {teacher && (
+                  <span className={isSelected ? 'text-white/90' : 'text-[var(--color-text-secondary)]'}>
+                    {teacher}
+                  </span>
+                )}
+                <span
+                  className={`font-mono-num text-2xs ${
+                    isSelected ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                  }`}
+                >
+                  ({count})
+                </span>
+                {status === 'completed' && (
+                  <span
+                    className={`text-2xs font-semibold ${
+                      isSelected ? 'text-white' : 'text-[var(--color-success)]'
+                    }`}
+                  >
+                    완료
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPasteModalOpen(true)}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ClipboardPaste className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+            붙여넣기
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+            엑셀/CSV
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.csv,.tsv,.txt"
+            onChange={(e) => void handleExcelUpload(e)}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={handleAutoCleanup}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ListOrdered className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
+            번호·공백 정리
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAddStudent}
+            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+            학생 추가
+          </button>
+
+          <button
+            type="button"
+            disabled={saving || draftStudents.length === 0}
+            onClick={() => setConfirmResetClassOpen(true)}
+            title={`${selectedClass}반 학생 명부 전체 초기화`}
+            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-red-500/40 hover:bg-red-500/[0.06] hover:text-[var(--color-danger)] disabled:opacity-40 disabled:pointer-events-none text-[var(--color-text-secondary)] text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {selectedClass}반 초기화
+          </button>
+        </div>
+      </div>
+
+      {/* Homonym Notice Banner */}
+      {classHomonyms.length > 0 && (
+        <div className="bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border border-amber-500/25 rounded-xl px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              <strong>동명이인:</strong>{' '}
+              {Array.from(new Set(classHomonyms.map((s) => s.name))).join(', ')} (자동 배정 시 분리)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToDashboard}
+            className="text-amber-800 dark:text-amber-200 font-semibold hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            현황판 확인 →
+          </button>
+        </div>
+      )}
+
+      {/* Editable Roster Table with Responsive Sticky Name (and Number on md+) */}
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden">
+        <div className="px-4 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] flex flex-wrap items-center justify-between gap-2 text-2xs text-[var(--color-text-secondary)]">
+          <label className="inline-flex items-center gap-1.5 text-[var(--color-text-primary)] font-medium cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={showPlaceholders}
+              onChange={(e) => handleTogglePlaceholders(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-[#0062CC] cursor-pointer"
+            />
+            <span>입력 안내 문자 표시</span>
+          </label>
+          <span>남/여 버튼 클릭으로 성별 전환</span>
+        </div>
+
+        <div className="overflow-x-auto max-h-[clamp(24rem,68vh,48rem)] overflow-y-auto">
+          <table className="w-full text-left border-collapse min-w-[1180px] md:min-w-[1220px]">
+            <colgroup>
+              <col className="w-[52px]" />
+              <col className="w-[136px] md:w-[176px]" />
+              <col style={{ width: '148px' }} />
+              <col style={{ width: '104px' }} />
+              <col style={{ width: '108px' }} />
+              <col style={{ width: '88px' }} />
+              <col style={{ width: '122px' }} />
+              <col style={{ width: '88px' }} />
+              <col style={{ width: '122px' }} />
+              <col style={{ width: '132px' }} />
+              <col style={{ width: '136px' }} />
+              <col style={{ width: '168px' }} />
+              <col style={{ width: '48px' }} />
+            </colgroup>
+            <thead className="sticky top-0 z-20">
+              <tr className="border-b border-[var(--color-border)] bg-[var(--color-surface-subtle)] text-2xs font-semibold text-[var(--color-text-secondary)]">
+                <th className="md:sticky md:left-0 md:z-30 bg-[var(--color-surface-subtle)] py-[var(--cell-py)] px-1 text-center whitespace-nowrap">
+                  번호
+                </th>
+                <th className="sticky left-0 md:left-[52px] z-30 bg-[var(--color-surface-subtle)] shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">
+                  학생명
+                </th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">주소(아파트)</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">번지(동/호)</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">동거학생</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">보호자1</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">전화번호</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">보호자2</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">전화번호</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">비고</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">배정참고사항</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">분리요청</th>
+                <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">삭제</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--color-border-subtle)] text-xs">
+              {draftStudents.length === 0 ? (
+                <tr>
+                  <td colSpan={13} className="py-14 px-4 text-center">
+                    <FileSpreadsheet className="w-8 h-8 mx-auto text-[var(--color-text-muted)] mb-2.5" />
+                    <p className="text-sm font-semibold text-[var(--color-text-primary)]">
+                      {selectedClass}반 학생 명부가 비어 있습니다
+                    </p>
+                    <p className="text-xs text-[var(--color-text-secondary)] mt-1">
+                      나이스·엑셀 명부를 붙여넣거나 파일을 올려 바로 입력을 시작하세요.
+                    </p>
+                    <div className="mt-4 inline-flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPasteModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        붙여넣기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] text-xs font-medium transition-colors duration-150 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                        엑셀/CSV 불러오기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddStudent}
+                        className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[var(--color-text-primary)] text-xs font-medium transition-colors duration-150 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        학생 추가
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                draftStudents.map((student) => {
+                  const isHomonym =
+                    student.name.trim().length > 0 &&
+                    analysis.homonymNames.has(student.name.trim());
+                  const isMissingName = highlightedEmptyIds.has(student.id);
+
+                  const isTransfer = isTransferStudent(student);
+                  const rowBg = isMissingName
+                    ? 'bg-red-50 dark:bg-[#3A2224]'
+                    : isTransfer
+                      ? 'bg-amber-50 dark:bg-[#332B1D]'
+                      : 'bg-[var(--color-surface)]';
+
+                  const stickyCellBg = isMissingName
+                    ? 'bg-red-50 dark:bg-[#3A2224]'
+                    : isTransfer
+                      ? 'bg-amber-50 dark:bg-[#332B1D]'
+                      : 'bg-[var(--color-surface)] group-hover:bg-[var(--color-surface-subtle)]';
+
+                  return (
+                    <tr
+                      key={student.id}
+                      className={`group ${rowBg} hover:bg-[var(--color-surface-subtle)] transition-colors duration-150`}
+                    >
+                      {/* 1. 번호 (Sticky on md+) */}
+                      <td className={`md:sticky md:left-0 md:z-10 ${stickyCellBg} py-[var(--cell-py)] px-1 text-center transition-colors duration-150`}>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          aria-label="번호"
+                          value={numTextById[student.id] ?? String(student.studentNumber)}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                            setNumTextById((prev) => ({ ...prev, [student.id]: digits }));
+                            setIsDirty(true);
+                          }}
+                          onBlur={() => commitStudentNumber(student)}
+                          className="w-full h-[var(--control-h)] text-center rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] font-mono-num text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                        />
+                      </td>
+
+                      {/* 2. 학생명 (Sticky) */}
+                      <td
+                        className={`sticky left-0 md:left-[52px] z-10 ${stickyCellBg} shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 transition-colors duration-150`}
+                      >
+                        <div className="flex items-center gap-1 min-w-0">
+                          <input
+                            type="text"
+                            aria-label="학생명"
+                            value={student.name}
+                            onChange={(e) =>
+                              updateStudent(student.id, { name: e.target.value })
+                            }
+                            placeholder={showPlaceholders ? '학생명' : ''}
+                            className={`w-full min-w-0 h-[var(--control-h)] px-[var(--cell-px)] rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] font-medium text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
+                              isMissingName ? 'ring-1 ring-red-500 bg-white/80 dark:bg-black/20' : ''
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            title="클릭하여 남/여 성별 변경"
+                            onClick={() =>
+                              updateStudent(student.id, {
+                                gender: student.gender === '남' ? '여' : '남',
+                              })
+                            }
+                            className={`px-2 h-7 pointer-coarse:h-9 rounded-md text-2xs font-semibold shrink-0 transition-colors duration-150 cursor-pointer ${
+                              student.gender === '남'
+                                ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
+                                : 'bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                            }`}
+                          >
+                            {student.gender}
+                          </button>
+                          {isHomonym && (
+                            <span
+                              title="학년 내 동명이인"
+                              className="text-2xs font-semibold text-[var(--color-warning)] shrink-0"
+                            >
+                              동명
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* 3. 주소(아파트) */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.addressApt ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { addressApt: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '아파트/도로명' : ''}
+                          className={cellInputClass}
+                        />
+                      </td>
+
+                      {/* 4. 번지(동/호) */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.addressDetail ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { addressDetail: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '101동 502호' : ''}
+                          className={cellInputClass}
+                        />
+                      </td>
+
+                      {/* 5. 동거학생 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.cohabitingStudent ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { cohabitingStudent: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '형제·쌍둥이' : ''}
+                          className={cellInputClass}
+                        />
+                      </td>
+
+                      {/* 6. 보호자1 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.guardian1 ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { guardian1: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '보호자1' : ''}
+                          className={`${cellInputClass} text-center`}
+                        />
+                      </td>
+
+                      {/* 7. 전화번호 1 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.guardian1Phone ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { guardian1Phone: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '010-0000-0000' : ''}
+                          className={`${cellInputClass} font-mono-num text-center`}
+                        />
+                      </td>
+
+                      {/* 8. 보호자2 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.guardian2 ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { guardian2: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '보호자2' : ''}
+                          className={`${cellInputClass} text-center`}
+                        />
+                      </td>
+
+                      {/* 9. 전화번호 2 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.guardian2Phone ?? ''}
+                          onChange={(e) =>
+                            updateStudent(student.id, { guardian2Phone: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '010-0000-0000' : ''}
+                          className={`${cellInputClass} font-mono-num text-center`}
+                        />
+                      </td>
+
+                      {/* 10. 비고 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <input
+                          type="text"
+                          value={student.note}
+                          onChange={(e) =>
+                            updateStudent(student.id, { note: e.target.value })
+                          }
+                          placeholder={showPlaceholders ? '비고' : ''}
+                          className={cellInputClass}
+                        />
+                      </td>
+
+                      {/* 11. 배정참고사항 */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTagStudentId(student.id)}
+                          aria-label={`${student.name || '학생'} 배정참고사항 선택`}
+                          className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
+                        >
+                          {student.considerations.length === 0 ? (
+                            showPlaceholders ? (
+                              <span className="text-[var(--color-text-muted)] truncate block">
+                                선택...
+                              </span>
+                            ) : (
+                              <span className="sr-only">참고사항 선택</span>
+                            )
+                          ) : (
+                            <span className="text-[var(--color-text-primary)] font-medium leading-snug line-clamp-2">
+                              {student.considerations.join(' · ')}
+                            </span>
+                          )}
+                        </button>
+                      </td>
+
+                      {/* 12. 분리요청 학생 (반별·번호별 클릭 선택) */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        {student.separationTargets.length === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => openSeparationPicker(student.id)}
+                            aria-label={`${student.name || '학생'} 분리요청 학생 선택`}
+                            className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
+                          >
+                            {showPlaceholders ? (
+                              <span className="text-[var(--color-text-muted)] truncate block">
+                                학생 선택...
+                              </span>
+                            ) : (
+                              <span className="sr-only">분리요청 학생 선택</span>
+                            )}
+                          </button>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1 py-0.5">
+                            {student.separationTargets.map((target) => (
+                              <span
+                                key={target}
+                                className="inline-flex items-center gap-0.5 max-w-full pl-1.5 pr-1 h-6 rounded-md bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-[11px] font-medium text-[var(--color-text-primary)]"
+                              >
+                                <span className="truncate">{target}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeSeparationTarget(student.id, target)}
+                                  aria-label={`${target} 분리요청 해제`}
+                                  className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/15 text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer shrink-0"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => openSeparationPicker(student.id)}
+                              aria-label={`${student.name || '학생'} 분리요청 학생 추가`}
+                              title="분리요청 학생 선택"
+                              className="inline-flex items-center gap-0.5 px-1.5 h-6 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 text-[11px] font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              선택
+                            </button>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* 13. 삭제 */}
+                      <td className="py-[var(--cell-py)] px-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingDeleteStudent({ id: student.id, name: student.name.trim() })
+                          }
+                          className="p-1.5 pointer-coarse:p-2.5 rounded-lg text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] hover:bg-red-500/10 transition-colors duration-150 cursor-pointer"
+                          aria-label={`${student.name || '학생'} 삭제`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Consideration Tag Selector Modal */}
+      {editingTagStudent && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setEditingTagStudentId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tag-modal-title"
+            className="w-full max-w-md bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border-subtle)]">
+              <h3
+                id="tag-modal-title"
+                className="text-sm font-bold text-[var(--color-text-primary)]"
+              >
+                배정참고사항 · {editingTagStudent.studentNumber}번{' '}
+                {editingTagStudent.name || '이름 미입력'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTagStudentId(null)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[var(--color-text-secondary)] transition-colors duration-150 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {room.considerationTags.map((tag) => {
+                const active = editingTagStudent.considerations.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleStudentTag(editingTagStudent.id, tag)}
+                    className={`px-2.5 py-2 rounded-lg text-xs font-medium transition-colors duration-150 border text-center cursor-pointer ${
+                      active
+                        ? 'bg-[#0062CC] text-white border-[#0062CC]'
+                        : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] border-[var(--color-border-subtle)] hover:border-[#0062CC]/40'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingTagStudentId(null)}
+                className="h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+              >
+                완료
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Separation Target Picker Modal (By Class & Student Number) */}
+      {editingSepStudent && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setEditingSepStudentId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sep-modal-title"
+            className="w-full max-w-2xl max-h-[86vh] bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="shrink-0 px-5 py-3.5 border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3
+                  id="sep-modal-title"
+                  className="text-sm font-bold text-[var(--color-text-primary)] truncate"
+                >
+                  분리요청 학생 선택 · {selectedClass}반 {editingSepStudent.studentNumber}번{' '}
+                  {editingSepStudent.name || '이름 미입력'}
+                </h3>
+                <p className="mt-0.5 text-2xs text-[var(--color-text-secondary)]">
+                  반과 번호로 클릭해 지정하세요 · 자동편성과 충돌 검사에 양방향 반영됩니다 (
+                  <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                    {editingSepStudent.separationTargets.length}/{MAX_SEPARATION_TARGETS}명
+                  </span>
+                  )
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSepStudentId(null)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[var(--color-text-secondary)] transition-colors duration-150 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Selected Targets Strip */}
+            {editingSepStudent.separationTargets.length > 0 && (
+              <div className="shrink-0 px-5 py-2.5 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {editingSepStudent.separationTargets.map((target) => (
+                    <button
+                      key={target}
+                      type="button"
+                      onClick={() => removeSeparationTarget(editingSepStudent.id, target)}
+                      title="클릭하여 해제"
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-[var(--color-surface)] border border-[#0062CC]/35 text-xs font-medium text-[var(--color-text-primary)] hover:border-red-500/50 hover:text-[var(--color-danger)] transition-colors duration-150 cursor-pointer"
+                    >
+                      <span>{target}</span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => clearSeparationTargets(editingSepStudent.id)}
+                  className="text-2xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  모두 해제
+                </button>
+              </div>
+            )}
+
+            {/* Search & Class Tabs */}
+            <div className="shrink-0 px-5 pt-3.5 pb-2.5 space-y-2.5 border-b border-[var(--color-border-subtle)]">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
+                <input
+                  type="text"
+                  value={sepPickerSearch}
+                  onChange={(e) => setSepPickerSearch(e.target.value)}
+                  placeholder="전체 반에서 이름·번호 검색 (예: 김서준, 2-5)"
+                  className="w-full h-9 pl-9 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                />
+                {sepPickerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSepPickerSearch('')}
+                    aria-label="검색어 지우기"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {!sepPickerSearch.trim() && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {gradeStudentsByClass.map((grp) => {
+                    const active = sepPickerClassTab === grp.classNumber;
+                    const isMine = grp.classNumber === selectedClass;
+                    const selectedInClass = grp.students.filter(
+                      (cand) =>
+                        cand.id !== editingSepStudent.id &&
+                        editingSepStudent.separationTargets.some((t) =>
+                          matchesSeparationTarget(cand, t),
+                        ),
+                    ).length;
+
+                    return (
+                      <button
+                        key={grp.classNumber}
+                        type="button"
+                        onClick={() => setSepPickerClassTab(grp.classNumber)}
+                        className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
+                          active
+                            ? 'bg-[#0062CC] text-white font-semibold'
+                            : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span>
+                          {grp.classNumber}반{isMine ? ' (우리반)' : ''}
+                        </span>
+                        <span
+                          className={`font-mono-num text-2xs ${
+                            active ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                          }`}
+                        >
+                          {grp.students.length}
+                        </span>
+                        {selectedInClass > 0 && (
+                          <span
+                            className={`font-mono-num text-2xs font-bold ${
+                              active ? 'text-amber-200' : 'text-[var(--color-primary)]'
+                            }`}
+                          >
+                            · {selectedInClass}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Numbered Student Grid */}
+            <div className="flex-1 min-h-[200px] overflow-y-auto px-5 py-3.5">
+              {visibleSepPickerStudents.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--color-text-muted)] space-y-1">
+                  <p className="font-medium text-[var(--color-text-secondary)]">
+                    {sepPickerSearch.trim()
+                      ? `'${sepPickerSearch}'와 일치하는 학생이 없습니다.`
+                      : `${sepPickerClassTab}반에 아직 등록된 학생이 없습니다.`}
+                  </p>
+                  <p className="text-2xs">
+                    다른 반 명부가 아직 입력되지 않았다면 아래 직접 추가 칸으로 먼저 등록할 수 있습니다.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                  {visibleSepPickerStudents.map((cand) => {
+                    const isSelf = cand.id === editingSepStudent.id;
+                    const isSelected =
+                      !isSelf &&
+                      editingSepStudent.separationTargets.some((t) =>
+                        matchesSeparationTarget(cand, t),
+                      );
+                    const isHomonym = analysis.homonymNames.has(cand.name.trim());
+                    const showClassPrefix = Boolean(sepPickerSearch.trim());
+
+                    return (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        disabled={isSelf}
+                        onClick={() => toggleSeparationStudent(editingSepStudent.id, cand)}
+                        className={`h-10 px-2.5 rounded-lg border text-left transition-colors duration-150 flex items-center justify-between gap-1.5 min-w-0 ${
+                          isSelf
+                            ? 'opacity-45 cursor-not-allowed bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)]'
+                            : isSelected
+                              ? 'bg-[#0062CC] text-white border-[#0062CC] cursor-pointer'
+                              : 'bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)] hover:border-[#0062CC]/50 text-[var(--color-text-primary)] cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`font-mono-num text-2xs font-bold shrink-0 ${
+                              isSelected ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {showClassPrefix
+                              ? `${cand.currentClass}-${cand.studentNumber}`
+                              : `${cand.studentNumber}`}
+                          </span>
+                          <span className="text-xs font-semibold truncate">{cand.name}</span>
+                          <span
+                            className={`text-2xs shrink-0 ${
+                              isSelected
+                                ? 'text-white/85'
+                                : cand.gender === '남'
+                                  ? 'text-sky-700 dark:text-sky-400'
+                                  : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
+                            {cand.gender}
+                          </span>
+                        </div>
+                        {isSelf ? (
+                          <span className="text-2xs text-[var(--color-text-muted)] shrink-0">
+                            본인
+                          </span>
+                        ) : isSelected ? (
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                        ) : isHomonym ? (
+                          <span className="text-2xs font-semibold text-[var(--color-warning)] shrink-0">
+                            동명
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Footer: Manual Fallback for Unentered Classes + Done */}
+            <div className="shrink-0 px-5 py-3 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                <input
+                  type="text"
+                  value={sepManualInput}
+                  onChange={(e) => setSepManualInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addManualSeparationTargets(editingSepStudent.id);
+                    }
+                  }}
+                  placeholder="미입력 반 학생 직접 추가 (예: 2반 홍길동)"
+                  className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                />
+                <button
+                  type="button"
+                  disabled={!sepManualInput.trim()}
+                  onClick={() => addManualSeparationTargets(editingSepStudent.id)}
+                  className="h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-45 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  추가
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSepStudentId(null)}
+                className="h-9 px-5 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                완료
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Excel / Sheets Paste Modal */}
+      {pasteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPasteModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="paste-modal-title"
+            className="w-full max-w-3xl bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border-subtle)]">
+              <h3
+                id="paste-modal-title"
+                className="text-base font-bold text-[var(--color-text-primary)]"
+              >
+                엑셀 · 시트 붙여넣기 ({selectedClass}반)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPasteModalOpen(false)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[var(--color-text-secondary)] transition-colors duration-150 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPasteMode('replace')}
+                className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                  pasteMode === 'replace'
+                    ? 'bg-[#0062CC] text-white'
+                    : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                현재 반 덮어쓰기
+              </button>
+              <button
+                type="button"
+                onClick={() => setPasteMode('append')}
+                className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                  pasteMode === 'append'
+                    ? 'bg-[#0062CC] text-white'
+                    : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                아래에 추가
+              </button>
+            </div>
+
+            <textarea
+              rows={8}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder={`번호\t학생명\t주소(아파트)\t번지(동/호)\t동거학생\t보호자1\t전화번호\t보호자2\t전화번호\t비고\t배정참고사항\t분리요청\n1\t김서준\t푸른마을 포스코더샵\t102동 804호\t3학년 김서윤\t김민수(부)\t010-2345-6789\t이지영(모)\t010-3456-7890\t\t교우관계\t이도윤`}
+              className="w-full p-3.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs font-code text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  인식{' '}
+                  <strong className="font-mono-num text-[var(--color-text-primary)]">
+                    {pastePreview.students.length}명
+                  </strong>
+                </span>
+                {pastePreview.cleanedLineBreaks > 0 && (
+                  <span className="text-[var(--color-success)]">
+                    · 줄바꿈 정제 {pastePreview.cleanedLineBreaks}건
+                  </span>
+                )}
+                {pasteOverflowCount > 0 && (
+                  <span className="text-[var(--color-warning)] font-semibold">
+                    · 최대 {MAX_CLASS_STUDENTS}명 제한 ({pasteOverflowCount}명 초과 제외)
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPasteModalOpen(false)}
+                  className="h-9 px-3.5 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[var(--color-text-primary)] font-medium transition-colors duration-150 cursor-pointer"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  disabled={pastePreview.students.length === 0}
+                  onClick={handleApplyPaste}
+                  className="h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white font-semibold transition-colors duration-150 cursor-pointer"
+                >
+                  반영
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unsaved Class Switch Confirm */}
+      <ConfirmDialog
+        open={pendingClassSwitch !== null}
+        title="저장하지 않은 변경사항"
+        description={`${selectedClass}반에 저장되지 않은 내용이 있습니다.`}
+        confirmLabel="저장 후 이동"
+        secondaryLabel="저장 안 함"
+        secondaryTone="danger"
+        cancelLabel="취소"
+        onConfirm={() => {
+          const target = pendingClassSwitch;
+          setPendingClassSwitch(null);
+          if (target === null) return;
+          const normalized = buildNormalizedDrafts();
+          void executePersistSheet('in_progress', normalized).then((ok) => {
+            if (ok) onSelectClass(target);
+          });
+        }}
+        onSecondary={() => {
+          const target = pendingClassSwitch;
+          setPendingClassSwitch(null);
+          if (target !== null) {
+            setIsDirty(false);
+            onSelectClass(target);
+          }
+        }}
+        onCancel={() => setPendingClassSwitch(null)}
+      />
+
+      {/* Delete Student Confirm */}
+      <ConfirmDialog
+        open={pendingDeleteStudent !== null}
+        tone="danger"
+        title="학생 삭제"
+        description={`${pendingDeleteStudent?.name || '이름 미입력'} 학생을 명부에서 삭제할까요?`}
+        confirmLabel="삭제"
+        onConfirm={confirmRemoveStudent}
+        onCancel={() => setPendingDeleteStudent(null)}
+      />
+
+      {/* Empty Name Rows Confirm */}
+      <ConfirmDialog
+        open={pendingSaveStatus !== null}
+        tone="danger"
+        title={`이름 미입력 ${highlightedEmptyIds.size}명`}
+        description="이름이 비어 있는 행은 제외하고 저장됩니다. 계속할까요?"
+        confirmLabel="제외하고 저장"
+        cancelLabel="이름 입력하기"
+        onConfirm={() => {
+          const status = pendingSaveStatus;
+          setPendingSaveStatus(null);
+          if (status) {
+            void executePersistSheet(status, buildNormalizedDrafts());
+          }
+        }}
+        onCancel={() => setPendingSaveStatus(null)}
+      />
+
+      {/* Excel Import Replace vs Append Confirm */}
+      <ConfirmDialog
+        open={pendingExcelImport !== null}
+        title="엑셀 명부 불러오기"
+        description={
+          pendingExcelImport
+            ? `${pendingExcelImport.fileName} (${pendingExcelImport.students.length}명)을 어떻게 반영할까요?`
+            : ''
+        }
+        confirmLabel="덮어쓰기"
+        secondaryLabel="아래에 추가"
+        cancelLabel="취소"
+        onConfirm={() => {
+          if (pendingExcelImport) {
+            applyImportedExcel(
+              pendingExcelImport.fileName,
+              pendingExcelImport.students,
+              'replace',
+            );
+          }
+        }}
+        onSecondary={() => {
+          if (pendingExcelImport) {
+            applyImportedExcel(
+              pendingExcelImport.fileName,
+              pendingExcelImport.students,
+              'append',
+            );
+          }
+        }}
+        onCancel={() => setPendingExcelImport(null)}
+      />
+
+      {/* Per-Class Reset Confirm */}
+      <ConfirmDialog
+        open={confirmResetClassOpen}
+        tone="danger"
+        title={`${selectedClass}반 학생 명부 초기화`}
+        description={`${selectedClass}반에 입력된 학생 ${draftStudents.length}명의 자료를 모두 삭제하고 초기화할까요? 다른 반 자료는 유지되며, 초기화 후 즉시 저장됩니다.`}
+        confirmLabel={`${selectedClass}반 초기화`}
+        onConfirm={() => void handleResetClassStudents()}
+        onCancel={() => setConfirmResetClassOpen(false)}
+      />
+    </div>
+  );
+}

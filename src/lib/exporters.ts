@@ -1,0 +1,2311 @@
+import ExcelJS from 'exceljs';
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  HeightRule,
+  Packer,
+  PageBreak,
+  PageOrientation,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableLayoutType,
+  TableRow,
+  TextRun,
+  VerticalAlign,
+  WidthType,
+} from 'docx';
+import { saveAs } from 'file-saver';
+import {
+  getGradeLabel,
+  getNewClassLabel,
+  getStudentRosterFields,
+  isTransferStudent,
+  type ClassSheet,
+  type ExportFormType,
+  type GradeAnalysis,
+  type GradeRoom,
+  type NewClassStats,
+  type StudentRecord,
+} from '../types/classAssignment';
+
+export type CustomizableExportForm = 'form2' | 'form4' | 'roster';
+
+export type ColumnAlign = 'left' | 'center' | 'right';
+
+export type ExportColumnConfig = Partial<Record<CustomizableExportForm, string[]>>;
+
+export type ExportColumnAlignConfig = Partial<
+  Record<CustomizableExportForm, Record<string, ColumnAlign>>
+>;
+
+export interface ExportOptions {
+  form4ClassFilter?: number; // 0 = 전체 반, 1..N = 특정 신배정반
+  rosterClassFilter?: number; // 0 = 전체 반, 1..N = 특정 기존반
+  customColumns?: ExportColumnConfig;
+  customAlignments?: ExportColumnAlignConfig;
+}
+
+export interface ExportColumnDef {
+  id: string;
+  header: string;
+  chipLabel: string;
+  align: ColumnAlign;
+  bold?: boolean;
+  mono?: boolean;
+  nowrap?: boolean;
+  xlWidth: number;
+  docxWeight: number;
+  xlTextFormat?: boolean;
+}
+
+export const DEFAULT_EXPORT_COLUMNS: Record<CustomizableExportForm, ExportColumnDef[]> = {
+  form2: [
+    { id: 'seq', header: '연번', chipLabel: '연번', align: 'center', mono: true, nowrap: true, xlWidth: 6, docxWeight: 5 },
+    { id: 'currentClass', header: '기존반', chipLabel: '기존반', align: 'center', mono: true, nowrap: true, xlWidth: 9, docxWeight: 7 },
+    { id: 'studentNumber', header: '번호', chipLabel: '번호', align: 'center', mono: true, nowrap: true, xlWidth: 6, docxWeight: 5 },
+    { id: 'name', header: '학생명', chipLabel: '학생명', align: 'center', bold: true, nowrap: true, xlWidth: 11, docxWeight: 9 },
+    { id: 'gender', header: '성별', chipLabel: '성별', align: 'center', nowrap: true, xlWidth: 6, docxWeight: 5 },
+    { id: 'assignedClass', header: '신배정반', chipLabel: '신배정반', align: 'center', mono: true, nowrap: true, xlWidth: 14, docxWeight: 11 },
+    { id: 'homonym', header: '동명이인', chipLabel: '동명이인', align: 'center', nowrap: true, xlWidth: 10, docxWeight: 8 },
+    { id: 'cohabitingStudent', header: '동거학생', chipLabel: '동거학생', align: 'left', xlWidth: 14, docxWeight: 12 },
+    { id: 'note', header: '비고', chipLabel: '비고', align: 'left', xlWidth: 24, docxWeight: 22 },
+    { id: 'considerations', header: '배정참고사항', chipLabel: '배정참고사항', align: 'left', xlWidth: 24, docxWeight: 22 },
+    { id: 'separationTargets', header: '분리요청 학생', chipLabel: '분리요청 학생', align: 'left', xlWidth: 18, docxWeight: 14 },
+  ],
+  form4: [
+    { id: 'newNumber', header: '번호', chipLabel: '번호', align: 'center', mono: true, nowrap: true, xlWidth: 6, docxWeight: 4 },
+    { id: 'originCode', header: '기존반', chipLabel: '기존반', align: 'center', mono: true, nowrap: true, xlWidth: 8, docxWeight: 6, xlTextFormat: true },
+    { id: 'name', header: '학생명', chipLabel: '학생명', align: 'center', bold: true, nowrap: true, xlWidth: 10, docxWeight: 7.5 },
+    { id: 'gender', header: '성별', chipLabel: '성별', align: 'center', nowrap: true, xlWidth: 5.5, docxWeight: 4 },
+    { id: 'addressApt', header: '주소(아파트)', chipLabel: '주소(아파트)', align: 'left', xlWidth: 22, docxWeight: 14 },
+    { id: 'addressDetail', header: '번지(동/호)', chipLabel: '번지(동/호)', align: 'left', nowrap: true, xlWidth: 13, docxWeight: 9.5 },
+    { id: 'cohabitingStudent', header: '동거학생', chipLabel: '동거학생', align: 'left', xlWidth: 13, docxWeight: 9 },
+    { id: 'guardian1', header: '보호자1', chipLabel: '보호자1', align: 'center', nowrap: true, xlWidth: 10.5, docxWeight: 8 },
+    { id: 'guardian1Phone', header: '전화번호', chipLabel: '보호자1 전화번호', align: 'center', mono: true, nowrap: true, xlWidth: 14.5, docxWeight: 11.5, xlTextFormat: true },
+    { id: 'guardian2', header: '보호자2', chipLabel: '보호자2', align: 'center', nowrap: true, xlWidth: 10.5, docxWeight: 8 },
+    { id: 'guardian2Phone', header: '전화번호', chipLabel: '보호자2 전화번호', align: 'center', mono: true, nowrap: true, xlWidth: 14.5, docxWeight: 11.5, xlTextFormat: true },
+    { id: 'note', header: '비고', chipLabel: '비고', align: 'left', xlWidth: 22, docxWeight: 13 },
+    { id: 'considerations', header: '배정참고사항', chipLabel: '배정참고사항', align: 'left', xlWidth: 20, docxWeight: 12.5 },
+    { id: 'separationTargets', header: '분리요청 학생', chipLabel: '분리요청 학생', align: 'left', xlWidth: 15, docxWeight: 10 },
+  ],
+  roster: [
+    { id: 'currentClass', header: '기존반', chipLabel: '기존반', align: 'center', mono: true, nowrap: true, xlWidth: 7.5, docxWeight: 5 },
+    { id: 'assignedClass', header: '신배정반', chipLabel: '신배정반', align: 'center', mono: true, nowrap: true, xlWidth: 11, docxWeight: 8 },
+    { id: 'studentNumber', header: '번호', chipLabel: '번호', align: 'center', mono: true, nowrap: true, xlWidth: 6, docxWeight: 4 },
+    { id: 'name', header: '학생명', chipLabel: '학생명', align: 'center', bold: true, nowrap: true, xlWidth: 10, docxWeight: 7 },
+    { id: 'gender', header: '성별', chipLabel: '성별', align: 'center', nowrap: true, xlWidth: 5.5, docxWeight: 4 },
+    { id: 'addressApt', header: '주소(아파트)', chipLabel: '주소(아파트)', align: 'left', xlWidth: 22, docxWeight: 13.5 },
+    { id: 'addressDetail', header: '번지(동/호)', chipLabel: '번지(동/호)', align: 'left', nowrap: true, xlWidth: 13, docxWeight: 9 },
+    { id: 'cohabitingStudent', header: '동거학생', chipLabel: '동거학생', align: 'left', xlWidth: 13, docxWeight: 8.5 },
+    { id: 'guardian1', header: '보호자1', chipLabel: '보호자1', align: 'center', nowrap: true, xlWidth: 10.5, docxWeight: 7.5 },
+    { id: 'guardian1Phone', header: '전화번호', chipLabel: '보호자1 전화번호', align: 'center', mono: true, nowrap: true, xlWidth: 14.5, docxWeight: 11, xlTextFormat: true },
+    { id: 'guardian2', header: '보호자2', chipLabel: '보호자2', align: 'center', nowrap: true, xlWidth: 10.5, docxWeight: 7.5 },
+    { id: 'guardian2Phone', header: '전화번호', chipLabel: '보호자2 전화번호', align: 'center', mono: true, nowrap: true, xlWidth: 14.5, docxWeight: 11, xlTextFormat: true },
+    { id: 'note', header: '비고', chipLabel: '비고', align: 'left', xlWidth: 22, docxWeight: 12.5 },
+    { id: 'considerations', header: '배정참고사항', chipLabel: '배정참고사항', align: 'left', xlWidth: 20, docxWeight: 12 },
+    { id: 'separationTargets', header: '분리요청 학생', chipLabel: '분리요청 학생', align: 'left', xlWidth: 15, docxWeight: 9.5 },
+  ],
+};
+
+export function getResolvedColumns(
+  formType: CustomizableExportForm,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+): ExportColumnDef[] {
+  const defaults = DEFAULT_EXPORT_COLUMNS[formType];
+  const ids = customColumns?.[formType];
+  const alignOverrides = customAlignments?.[formType];
+
+  const applyAlign = (def: ExportColumnDef): ExportColumnDef => {
+    const override = alignOverrides?.[def.id];
+    return override ? { ...def, align: override } : def;
+  };
+
+  if (!ids || ids.length === 0) return defaults.map(applyAlign);
+
+  const byId = new Map(defaults.map((c) => [c.id, c]));
+  const seen = new Set<string>();
+  const resolved: ExportColumnDef[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    const def = byId.get(id);
+    if (def) {
+      seen.add(id);
+      resolved.push(applyAlign(def));
+    }
+  }
+  return resolved.length > 0 ? resolved : defaults.map(applyAlign);
+}
+
+export function getExportCellValue(
+  colId: string,
+  student: StudentRecord,
+  rowIndex: number,
+  homonymNames?: Set<string>,
+): string | number {
+  const f = getStudentRosterFields(student);
+  switch (colId) {
+    case 'seq':
+    case 'newNumber':
+      return rowIndex + 1;
+    case 'currentClass':
+      return `${student.currentClass}반`;
+    case 'originCode':
+      return `${student.currentClass}-${student.studentNumber}`;
+    case 'studentNumber':
+      return student.studentNumber;
+    case 'name':
+      return student.name;
+    case 'gender':
+      return student.gender;
+    case 'assignedClass':
+      return formatAssignedClassLabel(student);
+    case 'homonym':
+      return homonymNames?.has(student.name.trim()) ? '동명이인' : '-';
+    case 'addressApt':
+      return f.addressApt || '-';
+    case 'addressDetail':
+      return f.addressDetail || '-';
+    case 'cohabitingStudent':
+      return f.cohabitingStudent || '-';
+    case 'guardian1':
+      return f.guardian1 || '-';
+    case 'guardian1Phone':
+      return f.guardian1Phone || '-';
+    case 'guardian2':
+      return f.guardian2 || '-';
+    case 'guardian2Phone':
+      return f.guardian2Phone || '-';
+    case 'note':
+      return student.note || '-';
+    case 'considerations':
+      return student.considerations.join(', ') || '-';
+    case 'separationTargets':
+      return student.separationTargets.join(', ') || '-';
+    default:
+      return '-';
+  }
+}
+
+// =============================================================================
+// SHARED FORMATTERS (Used by Preview, Excel, and Word for 1:1 parity)
+// =============================================================================
+
+export function formatDateKorean(date: Date = new Date()): string {
+  return `${date.getFullYear()}년 ${date.getMonth() + 1}월 ${date.getDate()}일`;
+}
+
+export function getNextGradeLabel(room: GradeRoom): string {
+  const nextYear = room.academicYear + 1;
+  if (room.grade >= 6) {
+    return `${nextYear}학년도 진학(6학년)`;
+  }
+  return `${nextYear}학년도 ${room.grade + 1}학년`;
+}
+
+/**
+ * Neutralizes spreadsheet formula prefixes (=, +, @, or - followed by non-digit text)
+ * so untrusted text cannot trigger Excel formula evaluation or #NAME? errors.
+ */
+function sanitizeExcelValue(val: string | number): string | number {
+  if (typeof val !== 'string') return val;
+  if (val === '-') return val;
+  if (/^[=+@]/.test(val) || /^-(?![0-9])/.test(val)) {
+    return `'${val}`;
+  }
+  return val;
+}
+
+export function formatAssignedClassLabel(
+  student: Pick<StudentRecord, 'assignedClass' | 'isTransferredOut' | 'considerations' | 'note'>,
+): string {
+  const isTransfer = isTransferStudent(student);
+  if (student.assignedClass > 0) {
+    const label = getNewClassLabel(student.assignedClass);
+    return isTransfer ? `${label} (전출)` : label;
+  }
+  return isTransfer ? '미배정 (전출)' : '미배정';
+}
+
+export function getSpecialStudents(analysis: GradeAnalysis): StudentRecord[] {
+  return analysis.allStudents.filter(
+    (s) =>
+      s.considerations.length > 0 ||
+      s.separationTargets.length > 0 ||
+      analysis.homonymNames.has(s.name.trim()) ||
+      isTransferStudent(s) ||
+      s.isOutOfQuota,
+  );
+}
+
+export function formatClassSummary(nc: NewClassStats): string {
+  const parts = [`남 ${nc.male} / 여 ${nc.female}`];
+  if (nc.outOfQuota > 0) parts.push(`정원외 ${nc.outOfQuota}`);
+  if (nc.transferredOut > 0) parts.push(`전출예정 ${nc.transferredOut}`);
+  return `총 ${nc.total}명 (${parts.join(' · ')})`;
+}
+
+export function getDocumentHeaderMeta(
+  formType: ExportFormType,
+  room: GradeRoom,
+  analysis: GradeAnalysis,
+  options: ExportOptions = {},
+  sheets?: ClassSheet[],
+): { formBadge: string; title: string; metaLine: string; targetCountText: string } {
+  const nextGradeLabel = getNextGradeLabel(room);
+  const todayStr = formatDateKorean();
+
+  const formBadgeMap: Record<ExportFormType, string> = {
+    form2: '양식 2',
+    form3: '양식 3',
+    form4: '양식 4',
+    roster: '학생명부',
+  };
+
+  let title = '';
+  let targetCountText = `편성 대상: ${analysis.totalActive}명 (남 ${analysis.totalMale} / 여 ${analysis.totalFemale})`;
+
+  if (formType === 'form2') {
+    title = `${room.academicYear}학년도 ${getGradeLabel(room.grade)} 학급편성 기초자료 (배정참고사항)`;
+  } else if (formType === 'form3') {
+    title = `${nextGradeLabel} 학급편성 집계표`;
+  } else if (formType === 'form4') {
+    const filter = options.form4ClassFilter ?? 0;
+    title =
+      filter > 0
+        ? `${nextGradeLabel} ${getNewClassLabel(filter)} 학급편성 명단`
+        : `${nextGradeLabel} 학급편성 명단`;
+    if (filter > 0) {
+      const nc = analysis.newClasses.find((c) => c.classNumber === filter);
+      if (nc) {
+        targetCountText = `${getNewClassLabel(filter)} 인원: ${nc.total}명 (남 ${nc.male} / 여 ${nc.female})`;
+      }
+    }
+  } else {
+    const filter = options.rosterClassFilter ?? 0;
+    title =
+      filter > 0
+        ? `${room.academicYear}학년도 ${getGradeLabel(room.grade)} ${filter}반 학생명부`
+        : `${room.academicYear}학년도 ${getGradeLabel(room.grade)} 통합 학생명부`;
+    if (filter > 0) {
+      const sheetStudents = sheets
+        ? sheets.find((s) => s.classNumber === filter)?.students ?? []
+        : analysis.allStudents.filter((s) => s.currentClass === filter);
+      const m = sheetStudents.filter((s) => s.gender === '남').length;
+      const f = sheetStudents.filter((s) => s.gender === '여').length;
+      targetCountText = `기존 ${filter}반 인원: ${sheetStudents.length}명 (남 ${m} / 여 ${f})`;
+    }
+  }
+
+  const metaLine = `작성일: ${todayStr}  ·  학급당 최대정원: ${room.maxStudentsPerClass}명  ·  ${targetCountText}`;
+
+  return {
+    formBadge: formBadgeMap[formType],
+    title,
+    metaLine,
+    targetCountText,
+  };
+}
+
+// =============================================================================
+// 1. EXCEL (.xlsx) EXPORTER — Styled Official Forms Matching Preview 1:1
+// =============================================================================
+
+const XL_FONT_NAME = '맑은 고딕';
+
+const XL_COLORS = {
+  ink: 'FF111827',
+  muted: 'FF4B5563',
+  zeroMuted: 'FFA3A3A3',
+  border: 'FFC4C9D0',
+  outerBorder: 'FF52525B',
+  approvalBorder: 'FF52525B',
+  headerFill: 'FFF3F4F6',
+  subHeaderFill: 'FFF9FAFB',
+  accentHeaderFill: 'FFE5E7EB',
+  transferFill: 'FFFFFBEB',
+  white: 'FFFFFFFF',
+};
+
+const XL_THIN_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: XL_COLORS.border } },
+  bottom: { style: 'thin', color: { argb: XL_COLORS.border } },
+  left: { style: 'thin', color: { argb: XL_COLORS.border } },
+  right: { style: 'thin', color: { argb: XL_COLORS.border } },
+};
+
+const XL_APPROVAL_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: XL_COLORS.approvalBorder } },
+  bottom: { style: 'thin', color: { argb: XL_COLORS.approvalBorder } },
+  left: { style: 'thin', color: { argb: XL_COLORS.approvalBorder } },
+  right: { style: 'thin', color: { argb: XL_COLORS.approvalBorder } },
+};
+
+function xlFill(argb: string): ExcelJS.Fill {
+  return {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb },
+  };
+}
+
+function xlFont(
+  size: number,
+  bold = false,
+  colorArgb: string = XL_COLORS.ink,
+): Partial<ExcelJS.Font> {
+  return {
+    name: XL_FONT_NAME,
+    size,
+    bold,
+    color: { argb: colorArgb },
+  };
+}
+
+function applyRangeBorder(
+  ws: ExcelJS.Worksheet,
+  startRow: number,
+  startCol: number,
+  endRow: number,
+  endCol: number,
+  border: Partial<ExcelJS.Borders>,
+) {
+  for (let r = startRow; r <= endRow; r++) {
+    for (let c = startCol; c <= endCol; c++) {
+      ws.getCell(r, c).border = border;
+    }
+  }
+}
+
+/**
+ * Applies crisp outer frame borders (#52525B medium) and header-bottom / total-top
+ * emphasis rules (#52525B thin) matching the preview/print .export-doc-table CSS.
+ */
+function applyTableFrameBorders(
+  ws: ExcelJS.Worksheet,
+  startRow: number,
+  startCol: number,
+  endRow: number,
+  endCol: number,
+  headerEndRow: number,
+  totalRow?: number,
+) {
+  const outerEdge: ExcelJS.Border = { style: 'medium', color: { argb: XL_COLORS.outerBorder } };
+  const ruleEdge: ExcelJS.Border = { style: 'thin', color: { argb: XL_COLORS.outerBorder } };
+
+  for (let r = startRow; r <= endRow; r++) {
+    for (let c = startCol; c <= endCol; c++) {
+      const cell = ws.getCell(r, c);
+      const next: Partial<ExcelJS.Borders> = {
+        top: cell.border?.top ?? XL_THIN_BORDER.top,
+        bottom: cell.border?.bottom ?? XL_THIN_BORDER.bottom,
+        left: cell.border?.left ?? XL_THIN_BORDER.left,
+        right: cell.border?.right ?? XL_THIN_BORDER.right,
+      };
+      if (r === startRow) next.top = outerEdge;
+      if (r === endRow) next.bottom = outerEdge;
+      if (c === startCol) next.left = outerEdge;
+      if (c === endCol) next.right = outerEdge;
+      if (r === headerEndRow && r < endRow) next.bottom = ruleEdge;
+      if (totalRow !== undefined && r === totalRow && r > startRow) next.top = ruleEdge;
+      cell.border = next;
+    }
+  }
+}
+
+function configureWorksheetPrint(
+  ws: ExcelJS.Worksheet,
+  orientation: 'landscape' | 'portrait' = 'landscape',
+  printTitleRows?: string,
+) {
+  ws.views = [{ showGridLines: true }];
+  ws.pageSetup = {
+    paperSize: 9, // A4
+    orientation,
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    horizontalCentered: true,
+    // Exact parity with @page { size: A4 landscape; margin: 10mm 12mm; }
+    // 10mm = 0.394in, 12mm = 0.472in
+    margins: {
+      left: 0.472,
+      right: 0.472,
+      top: 0.394,
+      bottom: 0.394,
+      header: 0.2,
+      footer: 0.2,
+    },
+    ...(printTitleRows ? { printTitlesRow: printTitleRows } : {}),
+  };
+}
+
+/**
+ * Renders the exact official school document header + top-right 4-role approval stamp box
+ * (담임 | 학년부장 | 교감 | 교장) across rows 1..4, returning the first body row index (5).
+ */
+function addExcelDocumentHeader(
+  ws: ExcelJS.Worksheet,
+  totalCols: number,
+  schoolName: string,
+  formBadge: string,
+  title: string,
+  metaLine: string,
+  approvalColSpan = 1,
+): number {
+  const approvalColsTotal = 4 * approvalColSpan;
+  // When user trims table to <= 4 columns, place title block on rows 1..3 and approval box neatly below or aligned to 4 cols
+  if (totalCols <= approvalColsTotal) {
+    const headerSpan = Math.max(totalCols, 4);
+    for (let c = totalCols + 1; c <= headerSpan; c++) {
+      ws.getColumn(c).width = 10;
+    }
+
+    ws.mergeCells(1, 1, 1, headerSpan);
+    const c1 = ws.getCell(1, 1);
+    c1.value = `${schoolName} · ${formBadge}`;
+    c1.font = xlFont(9, false, XL_COLORS.muted);
+    c1.alignment = { vertical: 'middle', horizontal: 'left' };
+    ws.getRow(1).height = 20;
+
+    ws.mergeCells(2, 1, 2, headerSpan);
+    const c2 = ws.getCell(2, 1);
+    c2.value = title;
+    c2.font = xlFont(14, true, XL_COLORS.ink);
+    c2.alignment = { vertical: 'middle', horizontal: 'left' };
+    ws.getRow(2).height = 28;
+
+    ws.mergeCells(3, 1, 3, headerSpan);
+    const c3 = ws.getCell(3, 1);
+    c3.value = metaLine;
+    c3.font = xlFont(8.5, false, XL_COLORS.muted);
+    c3.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    ws.getRow(3).height = 20;
+
+    const roles = ['담임', '학년부장', '교감', '교장'];
+    const startCol = headerSpan - 3;
+    roles.forEach((role, idx) => {
+      const col = startCol + idx;
+      const hCell = ws.getCell(4, col);
+      hCell.value = role;
+      hCell.font = xlFont(8.5, true, XL_COLORS.ink);
+      hCell.fill = xlFill(XL_COLORS.headerFill);
+      hCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      hCell.border = XL_APPROVAL_BORDER;
+
+      const sCell = ws.getCell(5, col);
+      sCell.value = '';
+      sCell.border = XL_APPROVAL_BORDER;
+    });
+    ws.getRow(4).height = 18;
+    ws.getRow(5).height = 26;
+
+    ws.getRow(6).height = 10;
+    for (let c = 1; c <= headerSpan; c++) {
+      ws.getCell(6, c).border = {
+        top: { style: 'medium', color: { argb: XL_COLORS.ink } },
+      };
+    }
+    return 7;
+  }
+
+  const effectiveCols = totalCols;
+  const approvalStartCol = effectiveCols - approvalColsTotal + 1;
+  const leftEndCol = Math.max(1, approvalStartCol - 1);
+
+  // Row 1: School · Form Badge
+  if (leftEndCol > 1) ws.mergeCells(1, 1, 1, leftEndCol);
+  const c1 = ws.getCell(1, 1);
+  c1.value = `${schoolName} · ${formBadge}`;
+  c1.font = xlFont(9, false, XL_COLORS.muted);
+  c1.alignment = { vertical: 'middle', horizontal: 'left' };
+  ws.getRow(1).height = 20;
+
+  // Row 2: Main Title (14pt bold — matches preview/print & Word)
+  if (leftEndCol > 1) ws.mergeCells(2, 1, 2, leftEndCol);
+  const c2 = ws.getCell(2, 1);
+  c2.value = title;
+  c2.font = xlFont(14, true, XL_COLORS.ink);
+  c2.alignment = { vertical: 'middle', horizontal: 'left' };
+  ws.getRow(2).height = 28;
+
+  // Row 3: Meta Line (8.5pt — matches preview/print & Word)
+  if (leftEndCol > 1) ws.mergeCells(3, 1, 3, leftEndCol);
+  const c3 = ws.getCell(3, 1);
+  c3.value = metaLine;
+  c3.font = xlFont(8.5, false, XL_COLORS.muted);
+  c3.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+  ws.getRow(3).height = 20;
+
+  // Approval Box (Rows 1..3 on right side)
+  const roles = ['담임', '학년부장', '교감', '교장'];
+  roles.forEach((role, idx) => {
+    const sc = approvalStartCol + idx * approvalColSpan;
+    const ec = sc + approvalColSpan - 1;
+    if (approvalColSpan > 1) {
+      ws.mergeCells(1, sc, 1, ec);
+    }
+    const headerCell = ws.getCell(1, sc);
+    headerCell.value = role;
+    headerCell.font = xlFont(8.5, true, XL_COLORS.ink);
+    headerCell.fill = xlFill(XL_COLORS.headerFill);
+    headerCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, 1, sc, 1, ec, XL_APPROVAL_BORDER);
+
+    // Rows 2..3 merged for generous signature space
+    ws.mergeCells(2, sc, 3, ec);
+    const stampCell = ws.getCell(2, sc);
+    stampCell.value = '';
+    stampCell.font = xlFont(8.5, false, XL_COLORS.ink);
+    stampCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, 2, sc, 3, ec, XL_APPROVAL_BORDER);
+  });
+
+  // Row 4: Thick divider line (matches preview's border-b-2 border-[#111827])
+  ws.getRow(4).height = 10;
+  for (let c = 1; c <= effectiveCols; c++) {
+    ws.getCell(4, c).border = {
+      top: { style: 'medium', color: { argb: XL_COLORS.ink } },
+    };
+  }
+
+  return 5;
+}
+
+function estimateRowHeight(values: (string | number)[], colWidths: number[], baseHeight = 20): number {
+  let maxLines = 1;
+  values.forEach((v, idx) => {
+    const str = String(v ?? '');
+    if (!str) return;
+    const w = Math.max(6, (colWidths[idx] ?? 12) - 2);
+    const visualLen = Array.from(str).reduce(
+      (acc, ch) => acc + (ch.charCodeAt(0) > 255 ? 2 : 1),
+      0,
+    );
+    const lines = Math.ceil(visualLen / w);
+    if (lines > maxLines) maxLines = lines;
+  });
+  return Math.max(baseHeight, Math.min(84, maxLines * 15 + 6));
+}
+
+function buildForm2Sheet(
+  wb: ExcelJS.Workbook,
+  room: GradeRoom,
+  analysis: GradeAnalysis,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+) {
+  const ws = wb.addWorksheet('양식2_기초자료');
+  const cols = getResolvedColumns('form2', customColumns, customAlignments);
+  const colWidths = cols.map((c) => c.xlWidth);
+  ws.columns = colWidths.map((width) => ({ width }));
+
+  const meta = getDocumentHeaderMeta('form2', room, analysis);
+  let rowIdx = addExcelDocumentHeader(
+    ws,
+    cols.length,
+    room.schoolName,
+    meta.formBadge,
+    meta.title,
+    meta.metaLine,
+    1,
+  );
+
+  const headerRow = ws.getRow(rowIdx);
+  headerRow.height = 24;
+  cols.forEach((col, i) => {
+    const cell = headerRow.getCell(i + 1);
+    cell.value = col.header;
+    cell.font = xlFont(9.5, true, XL_COLORS.ink);
+    cell.fill = xlFill(XL_COLORS.headerFill);
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = XL_THIN_BORDER;
+  });
+  const headerRowNum = rowIdx;
+  rowIdx++;
+
+  const specialStudents = getSpecialStudents(analysis);
+
+  if (specialStudents.length === 0) {
+    if (cols.length > 1) ws.mergeCells(rowIdx, 1, rowIdx, cols.length);
+    const emptyCell = ws.getCell(rowIdx, 1);
+    emptyCell.value = '등록된 배정참고사항 대상 학생이 없습니다.';
+    emptyCell.font = xlFont(9, false, XL_COLORS.muted);
+    emptyCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, rowIdx, 1, rowIdx, cols.length, XL_THIN_BORDER);
+    ws.getRow(rowIdx).height = 34;
+    rowIdx++;
+  } else {
+    specialStudents.forEach((s, idx) => {
+      const values = cols.map((col) =>
+        getExportCellValue(col.id, s, idx, analysis.homonymNames),
+      );
+      const row = ws.getRow(rowIdx);
+      row.height = estimateRowHeight(values, colWidths, 21);
+      cols.forEach((col, i) => {
+        const cell = row.getCell(i + 1);
+        cell.value = sanitizeExcelValue(values[i]);
+        if (col.xlTextFormat) cell.numFmt = '@';
+        cell.font = xlFont(9, Boolean(col.bold), XL_COLORS.ink);
+        if (isTransferStudent(s)) {
+          cell.fill = xlFill(XL_COLORS.transferFill);
+        }
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: col.align,
+          wrapText: true,
+        };
+        cell.border = XL_THIN_BORDER;
+      });
+      rowIdx++;
+    });
+  }
+
+  applyTableFrameBorders(ws, headerRowNum, 1, rowIdx - 1, cols.length, headerRowNum);
+  configureWorksheetPrint(ws, 'landscape', `${headerRowNum}:${headerRowNum}`);
+}
+
+function buildForm3Sheet(wb: ExcelJS.Workbook, room: GradeRoom, analysis: GradeAnalysis) {
+  const ws = wb.addWorksheet('양식3_편성집계표');
+  const nextCount = room.nextClassCount;
+  const colWidths: number[] = [9, 11];
+  for (let i = 0; i < nextCount; i++) {
+    colWidths.push(5.5, 5.5, 6);
+  }
+  colWidths.push(7.5, 7, 5.5, 5.5, 6.5);
+  const totalCols = colWidths.length;
+  // Use 2-col spans per approval role when sheet has enough columns; otherwise ensure last 4 cols fit "학년부장"
+  const approvalSpan = totalCols >= 12 ? 2 : 1;
+  if (approvalSpan === 1) {
+    for (let i = Math.max(0, totalCols - 4); i < totalCols; i++) {
+      colWidths[i] = Math.max(colWidths[i], 8.5);
+    }
+  }
+  ws.columns = colWidths.map((width) => ({ width }));
+
+  const meta = getDocumentHeaderMeta('form3', room, analysis);
+  let rowIdx = addExcelDocumentHeader(
+    ws,
+    totalCols,
+    room.schoolName,
+    meta.formBadge,
+    meta.title,
+    meta.metaLine,
+    approvalSpan,
+  );
+
+  // Section 1 Title
+  ws.mergeCells(rowIdx, 1, rowIdx, totalCols);
+  const sec1Cell = ws.getCell(rowIdx, 1);
+  sec1Cell.value = '1. 기존반 × 신배정반 인원 교차 집계표';
+  sec1Cell.font = xlFont(10.5, true, XL_COLORS.ink);
+  sec1Cell.alignment = { vertical: 'middle', horizontal: 'left' };
+  ws.getRow(rowIdx).height = 24;
+  rowIdx++;
+
+  // Table 1: True 2-Row Merged Header (identical to Preview)
+  const h1Row = rowIdx;
+  const h2Row = rowIdx + 1;
+  ws.getRow(h1Row).height = 22;
+  ws.getRow(h2Row).height = 20;
+
+  const setMergedHeader = (r1: number, c1: number, r2: number, c2: number, text: string) => {
+    if (r1 !== r2 || c1 !== c2) {
+      ws.mergeCells(r1, c1, r2, c2);
+    }
+    const cell = ws.getCell(r1, c1);
+    cell.value = text;
+    cell.font = xlFont(9, true, XL_COLORS.ink);
+    cell.fill = xlFill(XL_COLORS.headerFill);
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    applyRangeBorder(ws, r1, c1, r2, c2, XL_THIN_BORDER);
+  };
+
+  setMergedHeader(h1Row, 1, h2Row, 1, '기존반');
+  setMergedHeader(h1Row, 2, h2Row, 2, '담임교사');
+
+  let colPtr = 3;
+  for (let nc = 1; nc <= nextCount; nc++) {
+    setMergedHeader(h1Row, colPtr, h1Row, colPtr + 2, getNewClassLabel(nc));
+    ['남', '여', '계'].forEach((sub, sIdx) => {
+      const cell = ws.getCell(h2Row, colPtr + sIdx);
+      cell.value = sub;
+      cell.font = xlFont(8.5, sub === '계', XL_COLORS.ink);
+      cell.fill = xlFill(XL_COLORS.subHeaderFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = XL_THIN_BORDER;
+    });
+    colPtr += 3;
+  }
+
+  setMergedHeader(h1Row, colPtr, h2Row, colPtr, '미배정');
+  setMergedHeader(h1Row, colPtr + 1, h2Row, colPtr + 1, '전출');
+  setMergedHeader(h1Row, colPtr + 2, h1Row, colPtr + 4, '재적 합계');
+  ['남', '여', '계'].forEach((sub, sIdx) => {
+    const cell = ws.getCell(h2Row, colPtr + 2 + sIdx);
+    cell.value = sub;
+    cell.font = xlFont(8.5, sub === '계', XL_COLORS.ink);
+    cell.fill = xlFill(XL_COLORS.subHeaderFill);
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cell.border = XL_THIN_BORDER;
+  });
+
+  rowIdx += 2;
+
+  // Cross-tab body rows
+  analysis.crossTab.forEach((row) => {
+    const r = ws.getRow(rowIdx);
+    r.height = 20;
+
+    const cFrom = r.getCell(1);
+    cFrom.value = `${row.fromClass}반`;
+    cFrom.font = xlFont(9, true, XL_COLORS.ink);
+    cFrom.alignment = { vertical: 'middle', horizontal: 'center' };
+    cFrom.border = XL_THIN_BORDER;
+
+    const cTeacher = r.getCell(2);
+    cTeacher.value = row.teacherName || '-';
+    cTeacher.font = xlFont(9, false, XL_COLORS.ink);
+    cTeacher.alignment = { vertical: 'middle', horizontal: 'center' };
+    cTeacher.border = XL_THIN_BORDER;
+
+    let cPtr = 3;
+    for (let nc = 1; nc <= nextCount; nc++) {
+      const b = row.byNextClass[nc] || { male: 0, female: 0, total: 0 };
+      const vals = [b.male, b.female, b.total];
+      vals.forEach((val, vIdx) => {
+        const cell = r.getCell(cPtr + vIdx);
+        cell.value = val;
+        cell.font = xlFont(9, vIdx === 2, XL_COLORS.ink);
+        if (vIdx === 2) cell.fill = xlFill(XL_COLORS.subHeaderFill);
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        cell.border = XL_THIN_BORDER;
+      });
+      cPtr += 3;
+    }
+
+    const tailVals = [row.unassigned, row.transferredOut, row.totalMale, row.totalFemale, row.totalActive];
+    tailVals.forEach((val, tIdx) => {
+      const cell = r.getCell(cPtr + tIdx);
+      cell.value = val;
+      const isGrandTotalCol = tIdx === 4;
+      cell.font = xlFont(9, isGrandTotalCol, XL_COLORS.ink);
+      if (isGrandTotalCol) cell.fill = xlFill(XL_COLORS.headerFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = XL_THIN_BORDER;
+    });
+
+    rowIdx++;
+  });
+
+  // Grand total row (merged cols 1..2: "신학년도 학급 합계")
+  const totalRow = ws.getRow(rowIdx);
+  totalRow.height = 22;
+  ws.mergeCells(rowIdx, 1, rowIdx, 2);
+  const totalLabelCell = ws.getCell(rowIdx, 1);
+  totalLabelCell.value = '신학년도 학급 합계';
+  totalLabelCell.font = xlFont(9, true, XL_COLORS.ink);
+  totalLabelCell.fill = xlFill(XL_COLORS.headerFill);
+  totalLabelCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  applyRangeBorder(ws, rowIdx, 1, rowIdx, 2, XL_THIN_BORDER);
+
+  let tCol = 3;
+  analysis.newClasses.forEach((nc) => {
+    [nc.male, nc.female, nc.total].forEach((val, vIdx) => {
+      const cell = totalRow.getCell(tCol + vIdx);
+      cell.value = val;
+      cell.font = xlFont(9, true, XL_COLORS.ink);
+      cell.fill = xlFill(XL_COLORS.headerFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = XL_THIN_BORDER;
+    });
+    tCol += 3;
+  });
+
+  [
+    analysis.unassignedStudents.length,
+    analysis.transferredStudents.length,
+    analysis.totalMale,
+    analysis.totalFemale,
+    analysis.totalActive,
+  ].forEach((val, tIdx) => {
+    const cell = totalRow.getCell(tCol + tIdx);
+    cell.value = val;
+    cell.font = xlFont(9, true, XL_COLORS.ink);
+    cell.fill = xlFill(XL_COLORS.headerFill);
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cell.border = XL_THIN_BORDER;
+  });
+
+  const totalRowNum = rowIdx;
+  applyTableFrameBorders(ws, h1Row, 1, totalRowNum, totalCols, h2Row, totalRowNum);
+
+  rowIdx += 2; // blank spacing row
+
+  // Section 2: 배정참고사항 항목별 신학년도 학급 분포 현황
+  ws.mergeCells(rowIdx, 1, rowIdx, totalCols);
+  const sec2Cell = ws.getCell(rowIdx, 1);
+  sec2Cell.value = '2. 배정참고사항 항목별 신학년도 학급 분포 현황';
+  sec2Cell.font = xlFont(10, true, XL_COLORS.ink);
+  sec2Cell.alignment = { vertical: 'middle', horizontal: 'left' };
+  ws.getRow(rowIdx).height = 24;
+  rowIdx++;
+
+  const sumStartCol = 3 + nextCount * 3;
+  const tagHeaderRowNum = rowIdx;
+  const tagHeaderRow = ws.getRow(rowIdx);
+  tagHeaderRow.height = 22;
+
+  ws.mergeCells(rowIdx, 1, rowIdx, 2);
+  const thLabel = ws.getCell(rowIdx, 1);
+  thLabel.value = '배정참고사항 항목';
+  thLabel.font = xlFont(9, true, XL_COLORS.ink);
+  thLabel.fill = xlFill(XL_COLORS.headerFill);
+  thLabel.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  applyRangeBorder(ws, rowIdx, 1, rowIdx, 2, XL_THIN_BORDER);
+
+  for (let nc = 1; nc <= nextCount; nc++) {
+    const sc = 3 + (nc - 1) * 3;
+    const ec = sc + 2;
+    ws.mergeCells(rowIdx, sc, rowIdx, ec);
+    const cell = ws.getCell(rowIdx, sc);
+    cell.value = getNewClassLabel(nc);
+    cell.font = xlFont(9, true, XL_COLORS.ink);
+    cell.fill = xlFill(XL_COLORS.headerFill);
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, rowIdx, sc, rowIdx, ec, XL_THIN_BORDER);
+  }
+
+  ws.mergeCells(rowIdx, sumStartCol, rowIdx, totalCols);
+  const thSum = ws.getCell(rowIdx, sumStartCol);
+  thSum.value = '합계';
+  thSum.font = xlFont(9, true, XL_COLORS.ink);
+  thSum.fill = xlFill(XL_COLORS.accentHeaderFill);
+  thSum.alignment = { vertical: 'middle', horizontal: 'center' };
+  applyRangeBorder(ws, rowIdx, sumStartCol, rowIdx, totalCols, XL_THIN_BORDER);
+  rowIdx++;
+
+  room.considerationTags.forEach((tag) => {
+    const r = ws.getRow(rowIdx);
+    r.height = 20;
+
+    ws.mergeCells(rowIdx, 1, rowIdx, 2);
+    const labelCell = ws.getCell(rowIdx, 1);
+    labelCell.value = tag;
+    labelCell.font = xlFont(9, true, XL_COLORS.ink);
+    labelCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    applyRangeBorder(ws, rowIdx, 1, rowIdx, 2, XL_THIN_BORDER);
+
+    let sum = 0;
+    analysis.newClasses.forEach((nc, idx) => {
+      const val = nc.tagCounts[tag] || 0;
+      sum += val;
+      const sc = 3 + idx * 3;
+      const ec = sc + 2;
+      ws.mergeCells(rowIdx, sc, rowIdx, ec);
+      const cell = ws.getCell(rowIdx, sc);
+      cell.value = val;
+      cell.font = xlFont(9, val > 0, val > 0 ? XL_COLORS.ink : XL_COLORS.zeroMuted);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(ws, rowIdx, sc, rowIdx, ec, XL_THIN_BORDER);
+    });
+
+    ws.mergeCells(rowIdx, sumStartCol, rowIdx, totalCols);
+    const sumCell = ws.getCell(rowIdx, sumStartCol);
+    sumCell.value = sum;
+    sumCell.font = xlFont(9, true, XL_COLORS.ink);
+    sumCell.fill = xlFill(XL_COLORS.subHeaderFill);
+    sumCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, rowIdx, sumStartCol, rowIdx, totalCols, XL_THIN_BORDER);
+
+    rowIdx++;
+  });
+
+  if (rowIdx - 1 >= tagHeaderRowNum) {
+    applyTableFrameBorders(ws, tagHeaderRowNum, 1, rowIdx - 1, totalCols, tagHeaderRowNum);
+  }
+
+  configureWorksheetPrint(ws, 'landscape');
+}
+
+function buildForm4Sheet(
+  wb: ExcelJS.Workbook,
+  room: GradeRoom,
+  analysis: GradeAnalysis,
+  classFilter = 0,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+) {
+  const sheetName =
+    classFilter > 0 ? `양식4_${getNewClassLabel(classFilter)}` : '양식4_배정반명단';
+  const ws = wb.addWorksheet(sheetName);
+
+  const cols = getResolvedColumns('form4', customColumns, customAlignments);
+  const colWidths = cols.map((c) => c.xlWidth);
+  const totalCols = cols.length;
+  ws.columns = colWidths.map((width) => ({ width }));
+
+  const meta = getDocumentHeaderMeta('form4', room, analysis, { form4ClassFilter: classFilter });
+  let rowIdx = addExcelDocumentHeader(
+    ws,
+    totalCols,
+    room.schoolName,
+    meta.formBadge,
+    meta.title,
+    meta.metaLine,
+    1,
+  );
+
+  const targetClasses = analysis.newClasses.filter(
+    (nc) => classFilter === 0 || nc.classNumber === classFilter,
+  );
+  const nextGradeLabel = getNextGradeLabel(room);
+  const bannerCols = Math.max(totalCols, 1);
+  const bannerSplit = bannerCols > 1 ? Math.max(1, Math.min(bannerCols - 1, Math.ceil(bannerCols * 0.6))) : 1;
+
+  targetClasses.forEach((nc, sectionIdx) => {
+    if (sectionIdx > 0) {
+      ws.getRow(rowIdx - 1).addPageBreak();
+    }
+
+    // Class Section Banner Row aligned strictly with actual table columns
+    if (bannerCols === 1) {
+      const titleCell = ws.getCell(rowIdx, 1);
+      titleCell.value = `${nextGradeLabel} ${getNewClassLabel(nc.classNumber)} 편성 명단 · ${formatClassSummary(nc)}`;
+      titleCell.font = xlFont(10, true, XL_COLORS.ink);
+      titleCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    } else {
+      if (bannerSplit > 1) ws.mergeCells(rowIdx, 1, rowIdx, bannerSplit);
+      const titleCell = ws.getCell(rowIdx, 1);
+      titleCell.value = `${nextGradeLabel} ${getNewClassLabel(nc.classNumber)} 편성 명단`;
+      titleCell.font = xlFont(10, true, XL_COLORS.ink);
+      titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+
+      if (bannerCols > bannerSplit + 1) {
+        ws.mergeCells(rowIdx, bannerSplit + 1, rowIdx, bannerCols);
+      }
+      const summaryCell = ws.getCell(rowIdx, bannerSplit + 1);
+      summaryCell.value = formatClassSummary(nc);
+      summaryCell.font = xlFont(8.5, false, XL_COLORS.muted);
+      summaryCell.alignment = { vertical: 'middle', horizontal: 'right' };
+    }
+    ws.getRow(rowIdx).height = 24;
+    rowIdx++;
+
+    const tableFontSize = totalCols > 10 ? 8.5 : 9;
+
+    // Table Header Row
+    const tableHeaderRowNum = rowIdx;
+    const hRow = ws.getRow(rowIdx);
+    hRow.height = 23;
+    cols.forEach((col, i) => {
+      const cell = hRow.getCell(i + 1);
+      cell.value = col.header;
+      cell.font = xlFont(tableFontSize, true, XL_COLORS.ink);
+      cell.fill = xlFill(XL_COLORS.headerFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = XL_THIN_BORDER;
+    });
+    rowIdx++;
+
+    if (nc.students.length === 0) {
+      if (totalCols > 1) ws.mergeCells(rowIdx, 1, rowIdx, totalCols);
+      const emptyCell = ws.getCell(rowIdx, 1);
+      emptyCell.value = `${getNewClassLabel(nc.classNumber)}에 배정된 학생이 없습니다.`;
+      emptyCell.font = xlFont(tableFontSize, false, XL_COLORS.muted);
+      emptyCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(ws, rowIdx, 1, rowIdx, totalCols, XL_THIN_BORDER);
+      ws.getRow(rowIdx).height = 28;
+      rowIdx++;
+    } else {
+      nc.students.forEach((s, idx) => {
+        const values = cols.map((col) =>
+          getExportCellValue(col.id, s, idx, analysis.homonymNames),
+        );
+        const row = ws.getRow(rowIdx);
+        row.height = estimateRowHeight(values, colWidths, 20);
+        cols.forEach((col, i) => {
+          const cell = row.getCell(i + 1);
+          cell.value = sanitizeExcelValue(values[i]);
+          if (col.xlTextFormat) cell.numFmt = '@';
+          cell.font = xlFont(tableFontSize, Boolean(col.bold), XL_COLORS.ink);
+          if (isTransferStudent(s)) {
+            cell.fill = xlFill(XL_COLORS.transferFill);
+          }
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: col.align,
+            wrapText: true,
+          };
+          cell.border = XL_THIN_BORDER;
+        });
+        rowIdx++;
+      });
+    }
+
+    applyTableFrameBorders(ws, tableHeaderRowNum, 1, rowIdx - 1, totalCols, tableHeaderRowNum);
+    ws.getRow(rowIdx).height = 14;
+    rowIdx++;
+  });
+
+  configureWorksheetPrint(ws, 'landscape');
+}
+
+function buildRosterSheet(
+  wb: ExcelJS.Workbook,
+  room: GradeRoom,
+  sheets: ClassSheet[],
+  analysis: GradeAnalysis,
+  classFilter = 0,
+  sheetTitleOverride?: string,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+) {
+  const sheetName =
+    sheetTitleOverride ?? (classFilter > 0 ? `학생명부_${classFilter}반` : '통합_학생명부');
+  const ws = wb.addWorksheet(sheetName);
+
+  const cols = getResolvedColumns('roster', customColumns, customAlignments);
+  const colWidths = cols.map((c) => c.xlWidth);
+  const totalCols = cols.length;
+  ws.columns = colWidths.map((width) => ({ width }));
+
+  const meta = getDocumentHeaderMeta('roster', room, analysis, { rosterClassFilter: classFilter }, sheets);
+  let rowIdx = addExcelDocumentHeader(
+    ws,
+    totalCols,
+    room.schoolName,
+    meta.formBadge,
+    meta.title,
+    meta.metaLine,
+    1,
+  );
+
+  const tableFontSize = totalCols > 10 ? 8.5 : 9;
+  const headerRowNum = rowIdx;
+  const hRow = ws.getRow(rowIdx);
+  hRow.height = 23;
+  cols.forEach((col, i) => {
+    const cell = hRow.getCell(i + 1);
+    cell.value = col.header;
+    cell.font = xlFont(tableFontSize, true, XL_COLORS.ink);
+    cell.fill = xlFill(XL_COLORS.headerFill);
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = XL_THIN_BORDER;
+  });
+  rowIdx++;
+
+  const list = sheets
+    .filter((sh) => classFilter === 0 || sh.classNumber === classFilter)
+    .flatMap((sh) => sh.students.map((s) => ({ ...s, currentClass: sh.classNumber })));
+
+  if (list.length === 0) {
+    if (totalCols > 1) ws.mergeCells(rowIdx, 1, rowIdx, totalCols);
+    const emptyCell = ws.getCell(rowIdx, 1);
+    emptyCell.value = '출력할 학생 명부가 없습니다.';
+    emptyCell.font = xlFont(9, false, XL_COLORS.muted);
+    emptyCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, rowIdx, 1, rowIdx, totalCols, XL_THIN_BORDER);
+    ws.getRow(rowIdx).height = 32;
+    rowIdx++;
+  } else {
+    list.forEach((s, idx) => {
+      const values = cols.map((col) =>
+        getExportCellValue(col.id, s, idx, analysis.homonymNames),
+      );
+      const row = ws.getRow(rowIdx);
+      row.height = estimateRowHeight(values, colWidths, 20);
+      cols.forEach((col, i) => {
+        const cell = row.getCell(i + 1);
+        cell.value = sanitizeExcelValue(values[i]);
+        if (col.xlTextFormat) cell.numFmt = '@';
+        cell.font = xlFont(tableFontSize, Boolean(col.bold), XL_COLORS.ink);
+        if (isTransferStudent(s)) {
+          cell.fill = xlFill(XL_COLORS.transferFill);
+        }
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: col.align,
+          wrapText: true,
+        };
+        cell.border = XL_THIN_BORDER;
+      });
+      rowIdx++;
+    });
+  }
+
+  applyTableFrameBorders(ws, headerRowNum, 1, rowIdx - 1, totalCols, headerRowNum);
+  configureWorksheetPrint(ws, 'landscape', `${headerRowNum}:${headerRowNum}`);
+}
+
+function buildConfigSheet(wb: ExcelJS.Workbook, room: GradeRoom) {
+  const ws = wb.addWorksheet('환경설정');
+  ws.columns = [{ width: 22 }, { width: 34 }];
+
+  ws.mergeCells(1, 1, 1, 2);
+  const titleCell = ws.getCell(1, 1);
+  titleCell.value = `${room.schoolName} 학급편성 자동화 환경설정`;
+  titleCell.font = xlFont(13, true, XL_COLORS.ink);
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  ws.getRow(1).height = 28;
+
+  let rowIdx = 3;
+  const writeKVSection = (headers: [string, string], pairs: [string, string | number][]) => {
+    const hRow = ws.getRow(rowIdx);
+    hRow.height = 22;
+    headers.forEach((h, i) => {
+      const cell = hRow.getCell(i + 1);
+      cell.value = h;
+      cell.font = xlFont(9.5, true, XL_COLORS.ink);
+      cell.fill = xlFill(XL_COLORS.headerFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = XL_THIN_BORDER;
+    });
+    rowIdx++;
+
+    pairs.forEach(([k, v]) => {
+      const r = ws.getRow(rowIdx);
+      r.height = 20;
+      const c1 = r.getCell(1);
+      c1.value = k;
+      c1.font = xlFont(9.5, true, XL_COLORS.ink);
+      c1.fill = xlFill(XL_COLORS.subHeaderFill);
+      c1.alignment = { vertical: 'middle', horizontal: 'center' };
+      c1.border = XL_THIN_BORDER;
+
+      const c2 = r.getCell(2);
+      c2.value = v;
+      c2.font = xlFont(9.5, false, XL_COLORS.ink);
+      c2.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      c2.border = XL_THIN_BORDER;
+      rowIdx++;
+    });
+
+    rowIdx++;
+  };
+
+  writeKVSection(
+    ['항목', '설정값'],
+    [
+      ['학교명', room.schoolName],
+      ['학년도', `${room.academicYear}학년도`],
+      ['학년', getGradeLabel(room.grade)],
+      ['학급당 최대정원', `${room.maxStudentsPerClass}명`],
+      ['기존 학급 수', `${room.classCount}개 반`],
+      ['신학년도 학급 수', `${room.nextClassCount}개 반`],
+    ],
+  );
+
+  writeKVSection(
+    ['기존반', '담임교사 성명'],
+    room.homeroomTeachers.map((t, i) => [`${i + 1}반 담임`, t || '-']),
+  );
+
+  writeKVSection(
+    ['번호', '배정참고사항 항목'],
+    room.considerationTags.map((tag, i) => [`${i + 1}`, tag]),
+  );
+
+  configureWorksheetPrint(ws, 'portrait');
+}
+
+export async function buildExcelWorkbookBuffer(
+  target: ExportFormType | 'all',
+  room: GradeRoom,
+  sheets: ClassSheet[],
+  analysis: GradeAnalysis,
+  options: ExportOptions = {},
+): Promise<{ buffer: ArrayBuffer; fileName: string }> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = room.schoolName;
+  wb.created = new Date();
+
+  const basePrefix = `${room.schoolName}_${room.academicYear}학년도_${getGradeLabel(room.grade)}`;
+  let fileName = '';
+
+  if (target === 'all') {
+    buildConfigSheet(wb, room);
+    buildForm2Sheet(wb, room, analysis, options.customColumns, options.customAlignments);
+    buildForm3Sheet(wb, room, analysis);
+    buildForm4Sheet(wb, room, analysis, 0, options.customColumns, options.customAlignments);
+    buildRosterSheet(
+      wb,
+      room,
+      sheets,
+      analysis,
+      0,
+      '통합_학생명부',
+      options.customColumns,
+      options.customAlignments,
+    );
+    fileName = `${basePrefix}_학급편성_전체통합.xlsx`;
+  } else if (target === 'form2') {
+    buildForm2Sheet(wb, room, analysis, options.customColumns, options.customAlignments);
+    fileName = `${basePrefix}_양식2_학급편성기초자료.xlsx`;
+  } else if (target === 'form3') {
+    buildForm3Sheet(wb, room, analysis);
+    fileName = `${basePrefix}_양식3_학급편성집계표.xlsx`;
+  } else if (target === 'form4') {
+    const filter = options.form4ClassFilter ?? 0;
+    buildForm4Sheet(wb, room, analysis, filter, options.customColumns, options.customAlignments);
+    const suffix = filter > 0 ? `_${getNewClassLabel(filter)}` : '';
+    fileName = `${basePrefix}_양식4_신학년도배정반명단${suffix}.xlsx`;
+  } else {
+    const filter = options.rosterClassFilter ?? 0;
+    buildRosterSheet(
+      wb,
+      room,
+      sheets,
+      analysis,
+      filter,
+      undefined,
+      options.customColumns,
+      options.customAlignments,
+    );
+    const suffix = filter > 0 ? `_기존${filter}반` : '';
+    fileName = `${basePrefix}_통합_학생명부${suffix}.xlsx`;
+  }
+
+  const buffer = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  return { buffer, fileName };
+}
+
+export async function exportFormToExcel(
+  target: ExportFormType | 'all',
+  room: GradeRoom,
+  sheets: ClassSheet[],
+  analysis: GradeAnalysis,
+  options: ExportOptions = {},
+): Promise<void> {
+  const { buffer, fileName } = await buildExcelWorkbookBuffer(
+    target,
+    room,
+    sheets,
+    analysis,
+    options,
+  );
+  saveAs(
+    new Blob([buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    fileName,
+  );
+}
+
+// =============================================================================
+// 2. WORD (.docx) EXPORTER — Official Formatted A4 Landscape Forms Matching Preview 1:1
+// =============================================================================
+
+const DOCX_A4_PORTRAIT_WIDTH = 11906; // 210mm in twips (docx v9 swaps w/h when orientation = LANDSCAPE)
+const DOCX_A4_PORTRAIT_HEIGHT = 16838; // 297mm in twips
+// Exact parity with @page { size: A4 landscape; margin: 10mm 12mm; }
+// 10mm = 567 twips, 12mm = 680 twips
+const DOCX_MARGIN_Y = 567;
+const DOCX_MARGIN_X = 680;
+const DOCX_CONTENT_WIDTH = DOCX_A4_PORTRAIT_HEIGHT - DOCX_MARGIN_X * 2; // 15478 twips (273mm)
+
+const DOCX_COLORS = {
+  ink: '111827',
+  muted: '4B5563',
+  zeroMuted: 'A3A3A3',
+  borderInner: 'C4C9D0',
+  borderOuter: '52525B',
+  headerFill: 'F3F4F6',
+  subFill: 'F9FAFB',
+  accentFill: 'E5E7EB',
+  transferFill: 'FFFBEB',
+};
+
+const DOCX_FONT = {
+  ascii: '맑은 고딕',
+  hAnsi: '맑은 고딕',
+  eastAsia: '맑은 고딕',
+  cs: '맑은 고딕',
+};
+
+// Table-level border frame: 1.25pt (#52525B) outer border + 0.5pt (#C4C9D0) inner grid
+const DOCX_TABLE_BORDERS = {
+  top: { style: BorderStyle.SINGLE, size: 10, color: DOCX_COLORS.borderOuter },
+  bottom: { style: BorderStyle.SINGLE, size: 10, color: DOCX_COLORS.borderOuter },
+  left: { style: BorderStyle.SINGLE, size: 10, color: DOCX_COLORS.borderOuter },
+  right: { style: BorderStyle.SINGLE, size: 10, color: DOCX_COLORS.borderOuter },
+  insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: DOCX_COLORS.borderInner },
+  insideVertical: { style: BorderStyle.SINGLE, size: 4, color: DOCX_COLORS.borderInner },
+};
+
+const DOCX_HEADER_BOTTOM_BORDER = {
+  bottom: { style: BorderStyle.SINGLE, size: 8, color: DOCX_COLORS.borderOuter },
+};
+
+const DOCX_TOTAL_TOP_BORDER = {
+  top: { style: BorderStyle.SINGLE, size: 8, color: DOCX_COLORS.borderOuter },
+};
+
+const DOCX_APPROVAL_BORDER = {
+  top: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
+  bottom: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
+  left: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
+  right: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
+};
+
+const DOCX_APPROVAL_TABLE_BORDERS = {
+  ...DOCX_APPROVAL_BORDER,
+  insideHorizontal: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
+  insideVertical: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
+};
+
+const DOCX_NO_BORDER = {
+  top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+};
+
+const DOCX_NO_TABLE_BORDERS = {
+  ...DOCX_NO_BORDER,
+  insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+};
+
+function scaleColumnWidths(weights: number[], totalWidth = DOCX_CONTENT_WIDTH): number[] {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  const widths = weights.map((w) => Math.floor((w / sum) * totalWidth));
+  const diff = totalWidth - widths.reduce((a, b) => a + b, 0);
+  if (widths.length > 0) {
+    widths[widths.length - 1] += diff;
+  }
+  return widths;
+}
+
+interface DocxCellOptions {
+  width: number;
+  bold?: boolean;
+  size?: number;
+  color?: string;
+  align?: (typeof AlignmentType)[keyof typeof AlignmentType];
+  fill?: string;
+  compact?: boolean;
+  columnSpan?: number;
+  rowSpan?: number;
+  borders?: Partial<typeof DOCX_APPROVAL_BORDER>;
+}
+
+function toDocxAlign(align: ColumnAlign) {
+  if (align === 'center') return AlignmentType.CENTER;
+  if (align === 'right') return AlignmentType.RIGHT;
+  return AlignmentType.LEFT;
+}
+
+function makeDocxCell(text: string | number, opts: DocxCellOptions): TableCell {
+  const margins = opts.compact
+    ? { top: 48, bottom: 48, left: 54, right: 54 }
+    : { top: 68, bottom: 68, left: 80, right: 80 };
+
+  return new TableCell({
+    width: { size: opts.width, type: WidthType.DXA },
+    columnSpan: opts.columnSpan,
+    rowSpan: opts.rowSpan,
+    verticalAlign: VerticalAlign.CENTER,
+    borders: opts.borders,
+    shading: opts.fill
+      ? { type: ShadingType.CLEAR, color: 'auto', fill: opts.fill }
+      : undefined,
+    margins,
+    children: [
+      new Paragraph({
+        alignment: opts.align ?? AlignmentType.LEFT,
+        spacing: { before: 0, after: 0, line: 240 },
+        children: [
+          new TextRun({
+            text: String(text ?? ''),
+            bold: opts.bold ?? false,
+            size: opts.size ?? (opts.compact ? 15 : 17),
+            color: opts.color ?? DOCX_COLORS.ink,
+            font: DOCX_FONT,
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildDocxDocumentHeader(
+  schoolName: string,
+  formBadge: string,
+  title: string,
+  metaLine: string,
+): Table {
+  const approvalBoxWidth = 4400;
+  const approvalColW = approvalBoxWidth / 4;
+  const leftWidth = DOCX_CONTENT_WIDTH - approvalBoxWidth;
+
+  const approvalTable = new Table({
+    width: { size: approvalBoxWidth, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    alignment: AlignmentType.RIGHT,
+    borders: DOCX_APPROVAL_TABLE_BORDERS,
+    columnWidths: [approvalColW, approvalColW, approvalColW, approvalColW],
+    rows: [
+      new TableRow({
+        height: { value: 320, rule: HeightRule.ATLEAST },
+        children: ['담임', '학년부장', '교감', '교장'].map((role) =>
+          makeDocxCell(role, {
+            width: approvalColW,
+            bold: true,
+            size: 17,
+            align: AlignmentType.CENTER,
+            fill: DOCX_COLORS.headerFill,
+            compact: true,
+            borders: DOCX_APPROVAL_BORDER,
+          }),
+        ),
+      }),
+      new TableRow({
+        height: { value: 640, rule: HeightRule.ATLEAST },
+        children: ['', '', '', ''].map((v) =>
+          makeDocxCell(v, {
+            width: approvalColW,
+            size: 15,
+            align: AlignmentType.CENTER,
+            compact: true,
+            borders: DOCX_APPROVAL_BORDER,
+          }),
+        ),
+      }),
+    ],
+  });
+
+  const headerBottomBorder = {
+    top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    bottom: { style: BorderStyle.SINGLE, size: 12, color: '111827' },
+  };
+
+  return new Table({
+    width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    borders: DOCX_NO_TABLE_BORDERS,
+    columnWidths: [leftWidth, approvalBoxWidth],
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            width: { size: leftWidth, type: WidthType.DXA },
+            verticalAlign: VerticalAlign.BOTTOM,
+            borders: headerBottomBorder,
+            margins: { top: 0, bottom: 140, left: 0, right: 160 },
+            children: [
+              new Paragraph({
+                spacing: { after: 60 },
+                children: [
+                  new TextRun({
+                    text: `${schoolName} · ${formBadge}`,
+                    size: 18,
+                    color: DOCX_COLORS.muted,
+                    font: DOCX_FONT,
+                  }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 90 },
+                children: [
+                  new TextRun({
+                    text: title,
+                    bold: true,
+                    size: 28,
+                    color: DOCX_COLORS.ink,
+                    font: DOCX_FONT,
+                  }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 0 },
+                children: [
+                  new TextRun({
+                    text: metaLine,
+                    size: 17,
+                    color: DOCX_COLORS.muted,
+                    font: DOCX_FONT,
+                  }),
+                ],
+              }),
+            ],
+          }),
+          new TableCell({
+            width: { size: approvalBoxWidth, type: WidthType.DXA },
+            verticalAlign: VerticalAlign.BOTTOM,
+            borders: headerBottomBorder,
+            margins: { top: 0, bottom: 140, left: 0, right: 0 },
+            children: [
+              approvalTable,
+              new Paragraph({
+                spacing: { before: 0, after: 0, line: 20 },
+                children: [],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildDocxSectionHeading(
+  leftText: string,
+  rightText?: string,
+  compactTop = false,
+): Paragraph | Table {
+  if (!rightText) {
+    return new Paragraph({
+      spacing: { before: compactTop ? 40 : 220, after: 100 },
+      children: [
+        new TextRun({
+          text: leftText,
+          bold: true,
+          size: 20,
+          color: '111827',
+          font: DOCX_FONT,
+        }),
+      ],
+    });
+  }
+
+  const leftW = Math.floor(DOCX_CONTENT_WIDTH * 0.62);
+  const rightW = DOCX_CONTENT_WIDTH - leftW;
+  return new Table({
+    width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    borders: DOCX_NO_TABLE_BORDERS,
+    columnWidths: [leftW, rightW],
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            width: { size: leftW, type: WidthType.DXA },
+            borders: DOCX_NO_BORDER,
+            margins: { top: compactTop ? 0 : 180, bottom: 80, left: 0, right: 80 },
+            children: [
+              new Paragraph({
+                spacing: { before: 0, after: 0 },
+                children: [
+                  new TextRun({
+                    text: leftText,
+                    bold: true,
+                    size: 20,
+                    color: '111827',
+                    font: DOCX_FONT,
+                  }),
+                ],
+              }),
+            ],
+          }),
+          new TableCell({
+            width: { size: rightW, type: WidthType.DXA },
+            borders: DOCX_NO_BORDER,
+            verticalAlign: VerticalAlign.BOTTOM,
+            margins: { top: compactTop ? 0 : 180, bottom: 80, left: 80, right: 0 },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                spacing: { before: 0, after: 0 },
+                children: [
+                  new TextRun({
+                    text: rightText,
+                    size: 16,
+                    color: '525252',
+                    font: DOCX_FONT,
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildDocxForm2Body(
+  analysis: GradeAnalysis,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+): (Paragraph | Table)[] {
+  const cols = getResolvedColumns('form2', customColumns, customAlignments);
+  const colWidths = scaleColumnWidths(cols.map((c) => c.docxWeight));
+  const compact = cols.length > 10;
+  const specialStudents = getSpecialStudents(analysis);
+
+  const rows: TableRow[] = [
+    new TableRow({
+      tableHeader: true,
+      cantSplit: true,
+      children: cols.map((col, i) =>
+        makeDocxCell(col.header, {
+          width: colWidths[i],
+          bold: true,
+          size: compact ? 16 : 17,
+          align: AlignmentType.CENTER,
+          fill: DOCX_COLORS.headerFill,
+          borders: DOCX_HEADER_BOTTOM_BORDER,
+          compact,
+        }),
+      ),
+    }),
+  ];
+
+  if (specialStudents.length === 0) {
+    rows.push(
+      new TableRow({
+        height: { value: 520, rule: HeightRule.ATLEAST },
+        children: [
+          makeDocxCell('등록된 배정참고사항 대상 학생이 없습니다.', {
+            width: DOCX_CONTENT_WIDTH,
+            columnSpan: cols.length,
+            size: 17,
+            color: DOCX_COLORS.muted,
+            align: AlignmentType.CENTER,
+          }),
+        ],
+      }),
+    );
+  } else {
+    specialStudents.forEach((s, idx) => {
+      rows.push(
+        new TableRow({
+          cantSplit: true,
+          children: cols.map((col, i) =>
+            makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames), {
+              width: colWidths[i],
+              bold: Boolean(col.bold),
+              size: compact ? 15 : 17,
+              align: toDocxAlign(col.align),
+              fill: isTransferStudent(s) ? DOCX_COLORS.transferFill : undefined,
+              compact,
+            }),
+          ),
+        }),
+      );
+    });
+  }
+
+  return [
+    new Table({
+      width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+      layout: TableLayoutType.FIXED,
+      borders: DOCX_TABLE_BORDERS,
+      columnWidths: colWidths,
+      rows,
+    }),
+  ];
+}
+
+function buildDocxForm3Body(room: GradeRoom, analysis: GradeAnalysis): (Paragraph | Table)[] {
+  const nextCount = room.nextClassCount;
+
+  const weights1: number[] = [7.5, 9.5];
+  for (let i = 0; i < nextCount; i++) {
+    weights1.push(4.5, 4.5, 5);
+  }
+  weights1.push(6.5, 6, 4.5, 4.5, 5.5);
+  const colWidths1 = scaleColumnWidths(weights1);
+
+  const headerRow1Cells: TableCell[] = [
+    makeDocxCell('기존반', {
+      width: colWidths1[0],
+      rowSpan: 2,
+      bold: true,
+      size: 16,
+      align: AlignmentType.CENTER,
+      fill: DOCX_COLORS.headerFill,
+      borders: DOCX_HEADER_BOTTOM_BORDER,
+      compact: true,
+    }),
+    makeDocxCell('담임교사', {
+      width: colWidths1[1],
+      rowSpan: 2,
+      bold: true,
+      size: 16,
+      align: AlignmentType.CENTER,
+      fill: DOCX_COLORS.headerFill,
+      borders: DOCX_HEADER_BOTTOM_BORDER,
+      compact: true,
+    }),
+  ];
+
+  const headerRow2Cells: TableCell[] = [];
+  let cIdx = 2;
+  for (let nc = 1; nc <= nextCount; nc++) {
+    const groupW = colWidths1[cIdx] + colWidths1[cIdx + 1] + colWidths1[cIdx + 2];
+    headerRow1Cells.push(
+      makeDocxCell(getNewClassLabel(nc), {
+        width: groupW,
+        columnSpan: 3,
+        bold: true,
+        size: 16,
+        align: AlignmentType.CENTER,
+        fill: DOCX_COLORS.headerFill,
+        compact: true,
+      }),
+    );
+    ['남', '여', '계'].forEach((sub, sIdx) => {
+      headerRow2Cells.push(
+        makeDocxCell(sub, {
+          width: colWidths1[cIdx + sIdx],
+          bold: sub === '계',
+          size: 15,
+          align: AlignmentType.CENTER,
+          fill: DOCX_COLORS.subFill,
+          borders: DOCX_HEADER_BOTTOM_BORDER,
+          compact: true,
+        }),
+      );
+    });
+    cIdx += 3;
+  }
+
+  headerRow1Cells.push(
+    makeDocxCell('미배정', {
+      width: colWidths1[cIdx],
+      rowSpan: 2,
+      bold: true,
+      size: 16,
+      align: AlignmentType.CENTER,
+      fill: DOCX_COLORS.headerFill,
+      borders: DOCX_HEADER_BOTTOM_BORDER,
+      compact: true,
+    }),
+    makeDocxCell('전출', {
+      width: colWidths1[cIdx + 1],
+      rowSpan: 2,
+      bold: true,
+      size: 16,
+      align: AlignmentType.CENTER,
+      fill: DOCX_COLORS.headerFill,
+      borders: DOCX_HEADER_BOTTOM_BORDER,
+      compact: true,
+    }),
+    makeDocxCell('재적 합계', {
+      width: colWidths1[cIdx + 2] + colWidths1[cIdx + 3] + colWidths1[cIdx + 4],
+      columnSpan: 3,
+      bold: true,
+      size: 16,
+      align: AlignmentType.CENTER,
+      fill: DOCX_COLORS.headerFill,
+      compact: true,
+    }),
+  );
+
+  ['남', '여', '계'].forEach((sub, sIdx) => {
+    headerRow2Cells.push(
+      makeDocxCell(sub, {
+        width: colWidths1[cIdx + 2 + sIdx],
+        bold: sub === '계',
+        size: 15,
+        align: AlignmentType.CENTER,
+        fill: DOCX_COLORS.subFill,
+        borders: DOCX_HEADER_BOTTOM_BORDER,
+        compact: true,
+      }),
+    );
+  });
+
+  const bodyRows1: TableRow[] = analysis.crossTab.map((row) => {
+    const cells: TableCell[] = [
+      makeDocxCell(`${row.fromClass}반`, {
+        width: colWidths1[0],
+        bold: true,
+        size: 16,
+        align: AlignmentType.CENTER,
+        compact: true,
+      }),
+      makeDocxCell(row.teacherName || '-', {
+        width: colWidths1[1],
+        size: 16,
+        align: AlignmentType.CENTER,
+        compact: true,
+      }),
+    ];
+
+    let p = 2;
+    for (let nc = 1; nc <= nextCount; nc++) {
+      const b = row.byNextClass[nc] || { male: 0, female: 0, total: 0 };
+      [b.male, b.female, b.total].forEach((val, vIdx) => {
+        cells.push(
+          makeDocxCell(val, {
+            width: colWidths1[p + vIdx],
+            bold: vIdx === 2,
+            size: 16,
+            align: AlignmentType.CENTER,
+            fill: vIdx === 2 ? DOCX_COLORS.subFill : undefined,
+            compact: true,
+          }),
+        );
+      });
+      p += 3;
+    }
+
+    [row.unassigned, row.transferredOut, row.totalMale, row.totalFemale, row.totalActive].forEach(
+      (val, tIdx) => {
+        cells.push(
+          makeDocxCell(val, {
+            width: colWidths1[p + tIdx],
+            bold: tIdx === 4,
+            size: 16,
+            align: AlignmentType.CENTER,
+            fill: tIdx === 4 ? DOCX_COLORS.headerFill : undefined,
+            compact: true,
+          }),
+        );
+      },
+    );
+
+    return new TableRow({ cantSplit: true, children: cells });
+  });
+
+  const totalCells: TableCell[] = [
+    makeDocxCell('신학년도 학급 합계', {
+      width: colWidths1[0] + colWidths1[1],
+      columnSpan: 2,
+      bold: true,
+      size: 16,
+      align: AlignmentType.CENTER,
+      fill: DOCX_COLORS.headerFill,
+      borders: DOCX_TOTAL_TOP_BORDER,
+      compact: true,
+    }),
+  ];
+  let tp = 2;
+  analysis.newClasses.forEach((nc) => {
+    [nc.male, nc.female, nc.total].forEach((val, vIdx) => {
+      totalCells.push(
+        makeDocxCell(val, {
+          width: colWidths1[tp + vIdx],
+          bold: true,
+          size: 16,
+          align: AlignmentType.CENTER,
+          fill: DOCX_COLORS.headerFill,
+          borders: DOCX_TOTAL_TOP_BORDER,
+          compact: true,
+        }),
+      );
+    });
+    tp += 3;
+  });
+  [
+    analysis.unassignedStudents.length,
+    analysis.transferredStudents.length,
+    analysis.totalMale,
+    analysis.totalFemale,
+    analysis.totalActive,
+  ].forEach((val, tIdx) => {
+    totalCells.push(
+      makeDocxCell(val, {
+        width: colWidths1[tp + tIdx],
+        bold: true,
+        size: 16,
+        align: AlignmentType.CENTER,
+        fill: DOCX_COLORS.headerFill,
+        borders: DOCX_TOTAL_TOP_BORDER,
+        compact: true,
+      }),
+    );
+  });
+
+  const crossTabTable = new Table({
+    width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    borders: DOCX_TABLE_BORDERS,
+    columnWidths: colWidths1,
+    rows: [
+      new TableRow({ tableHeader: true, cantSplit: true, children: headerRow1Cells }),
+      new TableRow({ tableHeader: true, cantSplit: true, children: headerRow2Cells }),
+      ...bodyRows1,
+      new TableRow({ cantSplit: true, children: totalCells }),
+    ],
+  });
+
+  const weights2: number[] = [22, ...Array.from({ length: nextCount }, () => 10), 11];
+  const colWidths2 = scaleColumnWidths(weights2);
+
+  const tagRows: TableRow[] = [
+    new TableRow({
+      tableHeader: true,
+      cantSplit: true,
+      children: [
+        makeDocxCell('배정참고사항 항목', {
+          width: colWidths2[0],
+          bold: true,
+          size: 16,
+          align: AlignmentType.LEFT,
+          fill: DOCX_COLORS.headerFill,
+          borders: DOCX_HEADER_BOTTOM_BORDER,
+          compact: true,
+        }),
+        ...analysis.newClasses.map((nc, idx) =>
+          makeDocxCell(getNewClassLabel(nc.classNumber), {
+            width: colWidths2[idx + 1],
+            bold: true,
+            size: 16,
+            align: AlignmentType.CENTER,
+            fill: DOCX_COLORS.headerFill,
+            borders: DOCX_HEADER_BOTTOM_BORDER,
+            compact: true,
+          }),
+        ),
+        makeDocxCell('합계', {
+          width: colWidths2[colWidths2.length - 1],
+          bold: true,
+          size: 16,
+          align: AlignmentType.CENTER,
+          fill: DOCX_COLORS.accentFill,
+          borders: DOCX_HEADER_BOTTOM_BORDER,
+          compact: true,
+        }),
+      ],
+    }),
+    ...room.considerationTags.map((tag) => {
+      const counts = analysis.newClasses.map((nc) => nc.tagCounts[tag] || 0);
+      const sum = counts.reduce((a, b) => a + b, 0);
+      return new TableRow({
+        cantSplit: true,
+        children: [
+          makeDocxCell(tag, {
+            width: colWidths2[0],
+            bold: true,
+            size: 16,
+            align: AlignmentType.LEFT,
+            compact: true,
+          }),
+          ...counts.map((val, idx) =>
+            makeDocxCell(val, {
+              width: colWidths2[idx + 1],
+              bold: val > 0,
+              size: 16,
+              color: val > 0 ? DOCX_COLORS.ink : DOCX_COLORS.zeroMuted,
+              align: AlignmentType.CENTER,
+              compact: true,
+            }),
+          ),
+          makeDocxCell(sum, {
+            width: colWidths2[colWidths2.length - 1],
+            bold: true,
+            size: 16,
+            align: AlignmentType.CENTER,
+            fill: DOCX_COLORS.subFill,
+            compact: true,
+          }),
+        ],
+      });
+    }),
+  ];
+
+  const tagTable = new Table({
+    width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+    layout: TableLayoutType.FIXED,
+    borders: DOCX_TABLE_BORDERS,
+    columnWidths: colWidths2,
+    rows: tagRows,
+  });
+
+  return [
+    buildDocxSectionHeading('1. 기존반 × 신배정반 인원 교차 집계표'),
+    crossTabTable,
+    buildDocxSectionHeading('2. 배정참고사항 항목별 신학년도 학급 분포 현황'),
+    tagTable,
+  ];
+}
+
+function buildDocxForm4Body(
+  room: GradeRoom,
+  analysis: GradeAnalysis,
+  classFilter = 0,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+): (Paragraph | Table)[] {
+  const cols = getResolvedColumns('form4', customColumns, customAlignments);
+  const colWidths = scaleColumnWidths(cols.map((c) => c.docxWeight));
+  const compact = cols.length > 9;
+  const fontSize = cols.length > 10 ? 15 : cols.length > 7 ? 16 : 17;
+  const nextGradeLabel = getNextGradeLabel(room);
+
+  const targetClasses = analysis.newClasses.filter(
+    (nc) => classFilter === 0 || nc.classNumber === classFilter,
+  );
+
+  const blocks: (Paragraph | Table)[] = [];
+
+  targetClasses.forEach((nc, sectionIdx) => {
+    const addBreak = sectionIdx > 0 && classFilter === 0;
+    if (addBreak) {
+      blocks.push(
+        new Paragraph({
+          spacing: { before: 0, after: 0 },
+          children: [new PageBreak()],
+        }),
+      );
+    }
+    blocks.push(
+      buildDocxSectionHeading(
+        `${nextGradeLabel} ${getNewClassLabel(nc.classNumber)} 편성 명단`,
+        formatClassSummary(nc),
+        addBreak || sectionIdx === 0,
+      ),
+    );
+
+    const rows: TableRow[] = [
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: cols.map((col, i) =>
+          makeDocxCell(col.header, {
+            width: colWidths[i],
+            bold: true,
+            size: fontSize,
+            align: AlignmentType.CENTER,
+            fill: DOCX_COLORS.headerFill,
+            borders: DOCX_HEADER_BOTTOM_BORDER,
+            compact,
+          }),
+        ),
+      }),
+    ];
+
+    if (nc.students.length === 0) {
+      rows.push(
+        new TableRow({
+          height: { value: 460, rule: HeightRule.ATLEAST },
+          children: [
+            makeDocxCell(`${getNewClassLabel(nc.classNumber)}에 배정된 학생이 없습니다.`, {
+              width: DOCX_CONTENT_WIDTH,
+              columnSpan: cols.length,
+              size: 16,
+              color: DOCX_COLORS.muted,
+              align: AlignmentType.CENTER,
+              compact,
+            }),
+          ],
+        }),
+      );
+    } else {
+      nc.students.forEach((s, idx) => {
+        rows.push(
+          new TableRow({
+            cantSplit: true,
+            children: cols.map((col, i) =>
+              makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames), {
+                width: colWidths[i],
+                bold: Boolean(col.bold),
+                size: fontSize,
+                align: toDocxAlign(col.align),
+                fill: isTransferStudent(s) ? DOCX_COLORS.transferFill : undefined,
+                compact,
+              }),
+            ),
+          }),
+        );
+      });
+    }
+
+    blocks.push(
+      new Table({
+        width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+        layout: TableLayoutType.FIXED,
+        borders: DOCX_TABLE_BORDERS,
+        columnWidths: colWidths,
+        rows,
+      }),
+    );
+  });
+
+  return blocks;
+}
+
+function buildDocxRosterBody(
+  sheets: ClassSheet[],
+  analysis: GradeAnalysis,
+  classFilter = 0,
+  customColumns?: ExportColumnConfig,
+  customAlignments?: ExportColumnAlignConfig,
+): (Paragraph | Table)[] {
+  const cols = getResolvedColumns('roster', customColumns, customAlignments);
+  const colWidths = scaleColumnWidths(cols.map((c) => c.docxWeight));
+  const compact = cols.length > 9;
+  const fontSize = cols.length > 10 ? 15 : cols.length > 7 ? 16 : 17;
+
+  const list = sheets
+    .filter((sh) => classFilter === 0 || sh.classNumber === classFilter)
+    .flatMap((sh) => sh.students.map((s) => ({ ...s, currentClass: sh.classNumber })));
+
+  const rows: TableRow[] = [
+    new TableRow({
+      tableHeader: true,
+      cantSplit: true,
+      children: cols.map((col, i) =>
+        makeDocxCell(col.header, {
+          width: colWidths[i],
+          bold: true,
+          size: fontSize,
+          align: AlignmentType.CENTER,
+          fill: DOCX_COLORS.headerFill,
+          borders: DOCX_HEADER_BOTTOM_BORDER,
+          compact,
+        }),
+      ),
+    }),
+  ];
+
+  if (list.length === 0) {
+    rows.push(
+      new TableRow({
+        height: { value: 520, rule: HeightRule.ATLEAST },
+        children: [
+          makeDocxCell('출력할 학생 명부가 없습니다.', {
+            width: DOCX_CONTENT_WIDTH,
+            columnSpan: cols.length,
+            size: 16,
+            color: DOCX_COLORS.muted,
+            align: AlignmentType.CENTER,
+            compact,
+          }),
+        ],
+      }),
+    );
+  } else {
+    list.forEach((s, idx) => {
+      rows.push(
+        new TableRow({
+          cantSplit: true,
+          children: cols.map((col, i) =>
+            makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames), {
+              width: colWidths[i],
+              bold: Boolean(col.bold),
+              size: fontSize,
+              align: toDocxAlign(col.align),
+              fill: isTransferStudent(s) ? DOCX_COLORS.transferFill : undefined,
+              compact,
+            }),
+          ),
+        }),
+      );
+    });
+  }
+
+  return [
+    new Table({
+      width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+      layout: TableLayoutType.FIXED,
+      borders: DOCX_TABLE_BORDERS,
+      columnWidths: colWidths,
+      rows,
+    }),
+  ];
+}
+
+export async function buildWordDocumentBlob(
+  formType: ExportFormType,
+  room: GradeRoom,
+  sheets: ClassSheet[],
+  analysis: GradeAnalysis,
+  options: ExportOptions = {},
+): Promise<{ blob: Blob; fileName: string }> {
+  const meta = getDocumentHeaderMeta(formType, room, analysis, options, sheets);
+
+  const fileSuffixMap: Record<ExportFormType, string> = {
+    form2: '양식2_학급편성기초자료',
+    form3: '양식3_학급편성집계표',
+    form4:
+      (options.form4ClassFilter ?? 0) > 0
+        ? `양식4_신학년도배정반명단_${getNewClassLabel(options.form4ClassFilter!)}`
+        : '양식4_신학년도배정반명단',
+    roster:
+      (options.rosterClassFilter ?? 0) > 0
+        ? `통합_학생명부_기존${options.rosterClassFilter}반`
+        : '통합_학생명부',
+  };
+
+  let bodyElements: (Paragraph | Table)[] = [];
+  if (formType === 'form2') {
+    bodyElements = buildDocxForm2Body(analysis, options.customColumns, options.customAlignments);
+  } else if (formType === 'form3') {
+    bodyElements = buildDocxForm3Body(room, analysis);
+  } else if (formType === 'form4') {
+    bodyElements = buildDocxForm4Body(
+      room,
+      analysis,
+      options.form4ClassFilter ?? 0,
+      options.customColumns,
+      options.customAlignments,
+    );
+  } else {
+    bodyElements = buildDocxRosterBody(
+      sheets,
+      analysis,
+      options.rosterClassFilter ?? 0,
+      options.customColumns,
+      options.customAlignments,
+    );
+  }
+
+  const doc = new Document({
+    styles: {
+      default: {
+        document: {
+          run: {
+            font: DOCX_FONT,
+            size: 18,
+            color: DOCX_COLORS.ink,
+          },
+        },
+      },
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            size: {
+              width: DOCX_A4_PORTRAIT_WIDTH,
+              height: DOCX_A4_PORTRAIT_HEIGHT,
+              orientation: PageOrientation.LANDSCAPE,
+            },
+            margin: {
+              top: DOCX_MARGIN_Y,
+              right: DOCX_MARGIN_X,
+              bottom: DOCX_MARGIN_Y,
+              left: DOCX_MARGIN_X,
+            },
+          },
+        },
+        children: [
+          buildDocxDocumentHeader(room.schoolName, meta.formBadge, meta.title, meta.metaLine),
+          new Paragraph({ spacing: { before: 140, after: 40 }, children: [] }),
+          ...bodyElements,
+        ],
+      },
+    ],
+  });
+
+  const blob = await Packer.toBlob(doc);
+  const fileName = `${room.schoolName}_${room.academicYear}학년도_${getGradeLabel(room.grade)}_${fileSuffixMap[formType]}.docx`;
+  return { blob, fileName };
+}
+
+export async function exportFormToWord(
+  formType: ExportFormType,
+  room: GradeRoom,
+  sheets: ClassSheet[],
+  analysis: GradeAnalysis,
+  options: ExportOptions = {},
+): Promise<void> {
+  const { blob, fileName } = await buildWordDocumentBlob(
+    formType,
+    room,
+    sheets,
+    analysis,
+    options,
+  );
+  saveAs(blob, fileName);
+}

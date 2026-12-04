@@ -1,0 +1,314 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers (Pillar 3 & Pillar 4)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isRoomMember(roomId) {
+      return exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Pillar 2 & Pillar 5 — No resource/diff inside)
+    // =========================================================================
+    function isValidGradeRoom(data) {
+      return data.keys().hasAll([
+          'roomId', 'schoolName', 'academicYear', 'grade', 'passcode',
+          'maxStudentsPerClass', 'classCount', 'nextClassCount',
+          'homeroomTeachers', 'considerationTags', 'ownerId', 'ownerName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'schoolName', 'academicYear', 'grade', 'passcode',
+          'maxStudentsPerClass', 'classCount', 'nextClassCount',
+          'homeroomTeachers', 'considerationTags', 'ownerId', 'ownerName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.roomId is string && data.roomId.size() >= 5 && data.roomId.size() <= 64 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 60
+        && data.academicYear is int && data.academicYear >= 2020 && data.academicYear <= 2099
+        && data.grade is int && data.grade >= 0 && data.grade <= 6
+        && data.passcode is string && data.passcode.size() == 4 && data.passcode.matches('^[0-9]{4}$')
+        && data.maxStudentsPerClass is int && data.maxStudentsPerClass >= 1 && data.maxStudentsPerClass <= 45
+        && data.classCount is int && data.classCount >= 1 && data.classCount <= 12
+        && data.nextClassCount is int && data.nextClassCount >= 1 && data.nextClassCount <= 12
+        && data.homeroomTeachers is list && data.homeroomTeachers.size() >= 1 && data.homeroomTeachers.size() <= 12
+        && data.homeroomTeachers[0] is string && data.homeroomTeachers[0].size() <= 60
+        && data.considerationTags is list && data.considerationTags.size() >= 1 && data.considerationTags.size() <= 30
+        && data.considerationTags[0] is string && data.considerationTags[0].size() >= 1 && data.considerationTags[0].size() <= 40
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMember(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'passcodeAttempt', 'assignedHomeroom', 'joinedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'role', 'passcodeAttempt', 'assignedHomeroom', 'joinedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.role is string && data.role in ['owner', 'teacher']
+        && data.passcodeAttempt is string && data.passcodeAttempt.size() == 4 && data.passcodeAttempt.matches('^[0-9]{4}$')
+        && data.assignedHomeroom is int && data.assignedHomeroom >= 0 && data.assignedHomeroom <= 12
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidClassSheet(data) {
+      return data.keys().hasAll([
+          'roomId', 'classNumber', 'teacherName', 'status', 'students',
+          'updatedBy', 'updatedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'classNumber', 'teacherName', 'status', 'students',
+          'updatedBy', 'updatedByName', 'updatedAt'
+        ])
+        && data.roomId is string && data.roomId.size() >= 5 && data.roomId.size() <= 64 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.classNumber is int && data.classNumber >= 1 && data.classNumber <= 12
+        && data.teacherName is string && data.teacherName.size() <= 60
+        && data.status is string && data.status in ['not_started', 'in_progress', 'completed']
+        && data.students is list && data.students.size() <= 45
+        && (data.students.size() == 0
+          || (data.students[0] is map
+            && data.students[0].keys().hasAll(['id', 'name', 'gender'])
+            && data.students[0].id is string
+            && data.students[0].name is string
+            && data.students[0].gender in ['남', '여']))
+        && data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 60
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserRoomRef(data) {
+      return data.keys().hasAll([
+          'roomId', 'schoolName', 'academicYear', 'grade', 'role', 'joinedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'schoolName', 'academicYear', 'grade', 'role', 'joinedAt'
+        ])
+        && data.roomId is string && data.roomId.size() >= 5 && data.roomId.size() <= 64 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 60
+        && data.academicYear is int && data.academicYear >= 2020 && data.academicYear <= 2099
+        && data.grade is int && data.grade >= 0 && data.grade <= 6
+        && data.role is string && data.role in ['owner', 'teacher']
+        && data.joinedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection: /rooms/{roomId}
+    // =========================================================================
+    match /rooms/{roomId} {
+      allow get: if isSignedIn()
+        && isValidId(roomId)
+        && ((resource != null && existing().ownerId == request.auth.uid) || isRoomMember(roomId));
+
+      // Pillar 8: Zero get()/exists() in allow list
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(roomId)
+        && isValidGradeRoom(incoming())
+        && incoming().roomId == roomId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+
+      // Pillar 4 & Action-Based Update: Validation helper first
+      allow update: if isSignedIn()
+        && isValidId(roomId)
+        && isValidGradeRoom(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().ownerId == existing().ownerId
+        && incoming().ownerName == existing().ownerName
+        && incoming().academicYear == existing().academicYear
+        && incoming().grade == existing().grade
+        && incoming().passcode == existing().passcode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Verified owner updates full grade room configuration
+          (isVerifiedUser()
+            && existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'schoolName', 'maxStudentsPerClass', 'classCount', 'nextClassCount',
+              'homeroomTeachers', 'considerationTags', 'updatedAt'
+            ]))
+          ||
+          // Action 2: Joined teacher updates operational settings (quota, teachers, tags, next class count)
+          (isRoomMember(roomId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'maxStudentsPerClass', 'nextClassCount', 'homeroomTeachers', 'considerationTags', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(roomId)
+        && existing().ownerId == request.auth.uid;
+
+      // =======================================================================
+      // Subcollection: /rooms/{roomId}/members/{memberId}
+      // =======================================================================
+      match /members/{memberId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && (memberId == request.auth.uid || isRoomMember(roomId));
+
+        allow list: if false;
+
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidRoomMember(incoming())
+          && incoming().joinedAt == request.time
+          && (
+            // Branch A: Verified room creator atomically creating owner membership
+            (isVerifiedUser()
+              && incoming().role == 'owner'
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid
+              && incoming().passcodeAttempt == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.passcode)
+            ||
+            // Branch B: Teacher (Google or Anonymous session) joining existing room with exact 4-digit passcode
+            (incoming().role == 'teacher'
+              && exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().passcodeAttempt == get(/databases/$(database)/documents/rooms/$(roomId)).data.passcode)
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidRoomMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().passcodeAttempt == existing().passcodeAttempt
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'assignedHomeroom']);
+
+        allow delete: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && (
+            memberId == request.auth.uid
+            || (isVerifiedUser()
+              && get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid
+              && memberId != request.auth.uid)
+          );
+      }
+
+      // =======================================================================
+      // Subcollection: /rooms/{roomId}/classes/{classId} (PII Protected)
+      // =======================================================================
+      match /classes/{classId} {
+        // Pillar 1 & 6: Strict Master Gate for Student PII
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(classId)
+          && isRoomMember(roomId);
+
+        // Pillar 8: No list queries on PII collection; accessed via deterministic class_1..N doc IDs
+        allow list: if false;
+
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(classId)
+          && isValidClassSheet(incoming())
+          && incoming().roomId == roomId
+          && incoming().updatedAt == request.time
+          && (
+            isRoomMember(roomId)
+            || existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid))
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(classId)
+          && isValidClassSheet(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().classNumber == existing().classNumber
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId)
+          && (
+            // Action 1: Teacher saves student list, status, or class assignment changes
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'teacherName', 'status', 'students', 'updatedBy', 'updatedByName', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(classId)
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    // =========================================================================
+    // Collection: /userRooms/{userId}/joined/{roomId}
+    // =========================================================================
+    match /userRooms/{userId}/joined/{roomId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(roomId)
+        && userId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && userId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(roomId)
+        && userId == request.auth.uid
+        && isValidUserRoomRef(incoming())
+        && incoming().roomId == roomId
+        && incoming().joinedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(roomId)
+        && userId == request.auth.uid
+        && isValidUserRoomRef(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'academicYear', 'grade', 'role']);
+
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(roomId)
+        && userId == request.auth.uid;
+    }
+  }
+}

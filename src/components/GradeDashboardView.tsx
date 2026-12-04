@@ -1,0 +1,2080 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Search,
+  Users,
+  Wand2,
+} from 'lucide-react';
+import {
+  getClassColorTheme,
+  getGradeLabel,
+  getNewClassLabel,
+  getNewClassRangeLabel,
+  isTransferStudent,
+  isTransferTag,
+  type ClassSheet,
+  type Gender,
+  type GradeAnalysis,
+  type GradeRoom,
+  type StudentRecord,
+} from '../types/classAssignment';
+import { autoAssignClasses } from '../lib/assignmentEngine';
+import { batchSaveAllClassSheets, saveClassSheet } from '../lib/roomService';
+import { ConfirmDialog } from './ConfirmDialog';
+import boyIcon3d from '../assets/images/boy_icon_3d_1796262282255.jpg';
+import girlIcon3d from '../assets/images/girl_icon_3d_1796262281896.jpg';
+
+interface GradeDashboardViewProps {
+  room: GradeRoom;
+  sheets: ClassSheet[];
+  analysis: GradeAnalysis;
+  user: User;
+  onNotify: (msg: string) => void;
+  onJumpToClass: (classNumber: number) => void;
+}
+
+type BoardViewStyle = 'byOrigin' | 'byName' | 'byGender';
+type WorkspaceTab = 'board' | 'originTable';
+type BoardColumnsMode = 'auto' | 'single' | 2 | 3 | 4 | 5 | 6;
+
+const BOARD_COLS_STORAGE_KEY = 'class_assign_board_cols';
+
+function loadSavedBoardColumnsMode(): BoardColumnsMode {
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    const raw = localStorage.getItem(BOARD_COLS_STORAGE_KEY);
+    if (raw === 'auto' || raw === 'single') return raw;
+    const num = Number(raw);
+    if (num === 2 || num === 3 || num === 4 || num === 5 || num === 6) return num;
+  } catch {
+    // ignore
+  }
+  return 'auto';
+}
+
+function resolveBoardColumns(mode: BoardColumnsMode, classCount: number): number {
+  if (classCount <= 1) return 1;
+  if (mode === 'single') return classCount;
+  if (mode === 'auto') {
+    return classCount >= 7 ? Math.ceil(classCount / 2) : classCount;
+  }
+  return Math.min(mode, classCount);
+}
+
+function compareStudentsForBoard(
+  a: StudentRecord,
+  b: StudentRecord,
+  style: BoardViewStyle,
+): number {
+  const transferDiff = Number(isTransferStudent(a)) - Number(isTransferStudent(b));
+  if (transferDiff !== 0) return transferDiff;
+  if (style === 'byName') {
+    return (
+      a.name.localeCompare(b.name, 'ko') ||
+      a.currentClass - b.currentClass ||
+      a.studentNumber - b.studentNumber
+    );
+  }
+  if (style === 'byGender') {
+    return (
+      (a.gender === b.gender ? 0 : a.gender === '남' ? -1 : 1) ||
+      a.name.localeCompare(b.name, 'ko') ||
+      a.currentClass - b.currentClass ||
+      a.studentNumber - b.studentNumber
+    );
+  }
+  return a.currentClass - b.currentClass || a.studentNumber - b.studentNumber;
+}
+
+function orderStudentsForClass(
+  students: StudentRecord[],
+  style: BoardViewStyle,
+): StudentRecord[] {
+  return [...students].sort((a, b) => compareStudentsForBoard(a, b, style));
+}
+
+function Gender3DIcon({
+  gender,
+  size = 'sm',
+}: {
+  gender: Gender;
+  size?: 'xs' | 'sm' | 'md';
+}) {
+  const isMale = gender === '남';
+  const sizeClass =
+    size === 'xs'
+      ? 'w-4 h-4'
+      : size === 'md'
+        ? 'w-5 h-5'
+        : 'w-[18px] h-[18px]';
+  return (
+    <img
+      src={isMale ? boyIcon3d : girlIcon3d}
+      alt={isMale ? '남학생' : '여학생'}
+      title={isMale ? '남학생' : '여학생'}
+      referrerPolicy="no-referrer"
+      draggable={false}
+      className={`${sizeClass} rounded-full object-cover shrink-0 shadow-[0_1px_2px_rgba(0,0,0,0.16)] ring-1 ${
+        isMale
+          ? 'ring-sky-400/60 dark:ring-sky-400/50'
+          : 'ring-rose-400/60 dark:ring-rose-400/50'
+      }`}
+    />
+  );
+}
+
+export function GradeDashboardView({
+  room,
+  sheets,
+  analysis,
+  user,
+  onNotify,
+  onJumpToClass,
+}: GradeDashboardViewProps) {
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('board');
+  const [boardViewStyle, setBoardViewStyle] = useState<BoardViewStyle>('byOrigin');
+  const [boardColumnsMode, setBoardColumnsMode] = useState<BoardColumnsMode>(() =>
+    loadSavedBoardColumnsMode(),
+  );
+  const [showDetails, setShowDetails] = useState(true);
+  const [originClassFilter, setOriginClassFilter] = useState<number>(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [tagFilter, setTagFilter] = useState<string>('all');
+  const [unassignedOpen, setUnassignedOpen] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  // Fullscreen name-grid mode state
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenUnassignedOpen, setFullscreenUnassignedOpen] = useState(true);
+
+  const handleSelectBoardColumnsMode = (next: BoardColumnsMode) => {
+    setBoardColumnsMode(next);
+    try {
+      localStorage.setItem(BOARD_COLS_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const totalNewClasses = Math.max(1, analysis.newClasses.length);
+  const effectiveBoardCols = resolveBoardColumns(boardColumnsMode, totalNewClasses);
+  const boardRowCount = Math.ceil(totalNewClasses / effectiveBoardCols);
+
+  const layoutOptions = useMemo(() => {
+    const count = analysis.newClasses.length;
+    if (count <= 2) return [] as { value: BoardColumnsMode; label: string; title: string }[];
+
+    const opts: { value: BoardColumnsMode; label: string; title: string }[] = [];
+    if (count >= 7) {
+      const autoCols = Math.ceil(count / 2);
+      opts.push({
+        value: 'auto',
+        label: '2줄',
+        title: `자동 2줄 균등 배치 (한 줄에 ${autoCols}반)`,
+      });
+      opts.push({
+        value: 'single',
+        label: '1줄',
+        title: `전체 ${count}개 반 가로 1줄 배치`,
+      });
+    } else {
+      opts.push({
+        value: 'auto',
+        label: '1줄',
+        title: `전체 ${count}개 반 가로 1줄 배치`,
+      });
+    }
+
+    const candidateCols: (2 | 3 | 4 | 5 | 6)[] =
+      count >= 7 ? [3, 4, 5, 6] : [2, 3, 4, 5];
+
+    candidateCols.forEach((cols) => {
+      if (cols < count) {
+        opts.push({
+          value: cols,
+          label: `${cols}열`,
+          title: `한 줄에 ${cols}개 반씩 배치`,
+        });
+      }
+    });
+
+    return opts;
+  }, [analysis.newClasses.length]);
+
+  const isLayoutOptionActive = (optValue: BoardColumnsMode): boolean => {
+    const count = analysis.newClasses.length;
+    if (optValue === 'auto') {
+      if (boardColumnsMode === 'auto') return true;
+      if (count <= 6 && boardColumnsMode === 'single') return true;
+      if (typeof boardColumnsMode === 'number' && boardColumnsMode >= count) return true;
+      return false;
+    }
+    return boardColumnsMode === optValue;
+  };
+
+  const normalBoardMinColWidth =
+    effectiveBoardCols <= 3
+      ? 'clamp(220px, 22vw, 320px)'
+      : effectiveBoardCols === 4
+        ? 'clamp(196px, 18vw, 260px)'
+        : effectiveBoardCols === 5
+          ? 'clamp(176px, 15vw, 230px)'
+          : 'clamp(164px, 13vw, 215px)';
+
+  const fullscreenBoardMinColWidth =
+    effectiveBoardCols <= 4 ? '210px' : effectiveBoardCols === 5 ? '185px' : '170px';
+
+  // Drag-and-drop state
+  const [draggingStudent, setDraggingStudent] = useState<{
+    studentId: string;
+    originClass: number;
+  } | null>(null);
+  const [dragOverClass, setDragOverClass] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (confirmResetOpen) return;
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen, confirmResetOpen]);
+
+  const newNumberByStudentId = useMemo(() => {
+    const map = new Map<string, number>();
+    analysis.newClasses.forEach((nc) => {
+      const ordered = orderStudentsForClass(nc.students, boardViewStyle);
+      ordered.forEach((s, idx) => {
+        map.set(s.id, idx + 1);
+      });
+    });
+    return map;
+  }, [analysis.newClasses, boardViewStyle]);
+
+  const teacherByClass = useMemo(() => {
+    const map = new Map<number, string>();
+    for (let i = 0; i < room.classCount; i += 1) {
+      const cNum = i + 1;
+      const sh = sheets.find((s) => s.classNumber === cNum);
+      map.set(cNum, sh?.teacherName || room.homeroomTeachers[i] || '');
+    }
+    return map;
+  }, [room.classCount, room.homeroomTeachers, sheets]);
+
+  const conflictStudentMap = useMemo(() => {
+    const map = new Map<string, { labels: string[]; severity: 'error' | 'warning' }>();
+    analysis.conflicts.forEach((c) => {
+      if (c.type === 'quota') return;
+      const label = c.type === 'homonym' ? '동명이인' : c.type === 'twin' ? '쌍둥이' : '분리충돌';
+      c.studentIds.forEach((id) => {
+        const entry = map.get(id) || { labels: [], severity: c.severity };
+        if (!entry.labels.includes(label)) entry.labels.push(label);
+        if (c.severity === 'error') entry.severity = 'error';
+        map.set(id, entry);
+      });
+    });
+    return map;
+  }, [analysis.conflicts]);
+
+  const errorConflicts = useMemo(
+    () => analysis.conflicts.filter((c) => c.severity === 'error'),
+    [analysis.conflicts],
+  );
+  const warningConflicts = useMemo(
+    () => analysis.conflicts.filter((c) => c.severity === 'warning'),
+    [analysis.conflicts],
+  );
+
+  const handleAutoAssign = async () => {
+    if (analysis.totalActive === 0) {
+      onNotify('먼저 반별 학생 명부를 입력해 주세요.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const assignedSheets = autoAssignClasses(
+        sheets,
+        room.nextClassCount,
+        room.maxStudentsPerClass,
+      );
+      await batchSaveAllClassSheets(room.roomId, assignedSheets, user);
+      onNotify(
+        `총 ${analysis.totalActive}명을 ${getNewClassRangeLabel(
+          room.nextClassCount,
+        )}에 균등 편성했습니다.`,
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? `자동 편성 실패: ${err.message}` : '자동 편성에 실패했습니다.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetAssignments = async () => {
+    setConfirmResetOpen(false);
+    setBusy(true);
+    try {
+      const resetSheets: ClassSheet[] = sheets.map((sh) => ({
+        ...sh,
+        students: sh.students.map((s) => ({ ...s, assignedClass: 0 })),
+      }));
+      await batchSaveAllClassSheets(room.roomId, resetSheets, user);
+      onNotify('신학년도 반 배정을 초기화했습니다.');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? `초기화 실패: ${err.message}` : '배정 초기화에 실패했습니다.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMoveStudent = async (
+    studentId: string,
+    originClass: number,
+    targetNewClass: number,
+  ) => {
+    const sourceSheet = sheets.find((sh) => sh.classNumber === originClass);
+    if (!sourceSheet) return;
+    const student = sourceSheet.students.find((s) => s.id === studentId);
+    if (!student || student.assignedClass === targetNewClass) return;
+
+    const updatedSheet: ClassSheet = {
+      ...sourceSheet,
+      students: sourceSheet.students.map((s) =>
+        s.id === studentId ? { ...s, assignedClass: targetNewClass } : s,
+      ),
+    };
+
+    try {
+      await saveClassSheet(room.roomId, updatedSheet, user);
+      onNotify(
+        `${originClass}반 ${student.name} → ${getNewClassLabel(targetNewClass)} 이동`,
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? `반 이동 실패: ${err.message}` : '반 이동 저장에 실패했습니다.',
+      );
+    }
+  };
+
+  const matchesFilter = (s: StudentRecord) => {
+    if (originClassFilter > 0 && s.currentClass !== originClassFilter) {
+      return false;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    const isTransfer = isTransferStudent(s);
+    const matchText =
+      !q ||
+      s.name.toLowerCase().includes(q) ||
+      s.note.toLowerCase().includes(q) ||
+      s.considerations.some((t) => t.toLowerCase().includes(q)) ||
+      (isTransfer && '전출예정'.includes(q)) ||
+      `${s.currentClass}반`.includes(q) ||
+      getNewClassLabel(s.assignedClass).toLowerCase().includes(q);
+    const matchTag =
+      tagFilter === 'all'
+        ? true
+        : tagFilter === 'transferred'
+          ? isTransfer
+          : tagFilter === 'homonym'
+            ? analysis.homonymNames.has(s.name.trim())
+            : tagFilter === 'conflict'
+              ? conflictStudentMap.has(s.id)
+              : s.considerations.includes(tagFilter);
+    return matchText && matchTag;
+  };
+
+  const unassignedByClass = useMemo(() => {
+    return Array.from({ length: room.classCount }, (_, idx) => {
+      const classNumber = idx + 1;
+      const teacherName = teacherByClass.get(classNumber) || '';
+      const allUnassigned = analysis.unassignedStudents
+        .filter((s) => s.currentClass === classNumber)
+        .sort((a, b) => a.studentNumber - b.studentNumber);
+      const visible = allUnassigned.filter(matchesFilter);
+      return {
+        classNumber,
+        teacherName,
+        totalUnassigned: allUnassigned.length,
+        visibleStudents: visible,
+      };
+    });
+  }, [
+    room.classCount,
+    teacherByClass,
+    analysis.unassignedStudents,
+    originClassFilter,
+    searchQuery,
+    tagFilter,
+    analysis.homonymNames,
+    conflictStudentMap,
+  ]);
+
+  const assignedCount = analysis.totalActive - analysis.unassignedStudents.length;
+  const assignRate =
+    analysis.totalActive > 0 ? Math.round((assignedCount / analysis.totalActive) * 100) : 0;
+  const newClassRangeText = getNewClassRangeLabel(room.nextClassCount);
+
+  const renderStudentSubInfo = (student: StudentRecord, compactOnlyAlerts = false) => {
+    const conflict = conflictStudentMap.get(student.id);
+    const hasConflict = Boolean(conflict);
+    const isTransfer = isTransferStudent(student);
+    const isHomonym = analysis.homonymNames.has(student.name.trim());
+    const otherConsiderations = student.considerations.filter((tag) => !isTransferTag(tag));
+    const hasOtherConsiderations = otherConsiderations.length > 0;
+    const hasSeparation = student.separationTargets.length > 0;
+
+    const conflictTextClass =
+      conflict?.severity === 'warning'
+        ? 'font-semibold text-amber-700 dark:text-amber-300'
+        : 'font-semibold text-red-600 dark:text-red-400';
+
+    if (compactOnlyAlerts) {
+      if (!hasConflict && !isTransfer) return null;
+      return (
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-2xs leading-snug">
+          {conflict && <span className={conflictTextClass}>[{conflict.labels.join('/')}]</span>}
+          {isTransfer && (
+            <span className="font-medium text-amber-700 dark:text-amber-300">전출예정</span>
+          )}
+        </div>
+      );
+    }
+
+    if (
+      !hasConflict &&
+      !isTransfer &&
+      !isHomonym &&
+      !hasOtherConsiderations &&
+      !hasSeparation
+    ) {
+      return null;
+    }
+
+    return (
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs leading-snug text-[#5A5A60] dark:text-[#B0B0B8]">
+        {conflict && <span className={conflictTextClass}>[{conflict.labels.join('/')}]</span>}
+        {isTransfer && (
+          <span className="font-semibold text-amber-700 dark:text-amber-300">전출예정</span>
+        )}
+        {!hasConflict && isHomonym && (
+          <span className="font-medium text-amber-700 dark:text-amber-400">동명이인</span>
+        )}
+        {hasOtherConsiderations && <span>{otherConsiderations.join(' · ')}</span>}
+        {hasSeparation && (
+          <span className="text-[#424245] dark:text-[#D1D1D6]">
+            분리:{student.separationTargets.join(',')}
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const renderFlatStudentRow = (student: StudentRecord) => {
+    const conflict = conflictStudentMap.get(student.id);
+    const originTheme = getClassColorTheme(student.currentClass);
+    const subInfo = renderStudentSubInfo(student, !showDetails);
+    const newNum = newNumberByStudentId.get(student.id);
+    const isTransfer = isTransferStudent(student);
+
+    return (
+      <div
+        key={student.id}
+        draggable
+        title={
+          student.assignedClass > 0
+            ? '드래그하여 반 이동 · 더블클릭 시 미배정으로 이동'
+            : '드래그하여 반 배정'
+        }
+        onDoubleClick={() => {
+          if (student.assignedClass > 0) {
+            void handleMoveStudent(student.id, student.currentClass, 0);
+          }
+        }}
+        onDragStart={() =>
+          setDraggingStudent({
+            studentId: student.id,
+            originClass: student.currentClass,
+          })
+        }
+        onDragEnd={() => {
+          setDraggingStudent(null);
+          setDragOverClass(null);
+        }}
+        className={`group px-3 py-1.5 transition-colors duration-150 cursor-grab active:cursor-grabbing select-none ${
+          conflict?.severity === 'error'
+            ? 'bg-red-500/[0.06] dark:bg-red-500/[0.12]'
+            : conflict?.severity === 'warning'
+              ? 'bg-amber-500/[0.08] dark:bg-amber-500/[0.14]'
+              : isTransfer
+                ? 'bg-amber-500/[0.05] dark:bg-amber-500/[0.1] hover:bg-amber-500/[0.09]'
+                : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.04]'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {newNum !== undefined && (
+              <span
+                className={`font-mono-num text-2xs w-4 text-right shrink-0 ${
+                  isTransfer
+                    ? 'font-bold text-amber-700 dark:text-amber-300'
+                    : 'text-[var(--color-text-muted)]'
+                }`}
+                title={isTransfer ? `신배정반 ${newNum}번 (전출예정 맨 끝번호)` : `신배정반 ${newNum}번`}
+              >
+                {newNum}
+              </span>
+            )}
+            <span
+              className={`inline-flex items-center justify-center min-w-[2.1rem] px-1 py-0.5 rounded font-mono-num text-2xs font-bold leading-none shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+              title={`기존 ${student.currentClass}반 ${student.studentNumber}번`}
+            >
+              {student.currentClass}-{student.studentNumber}
+            </span>
+            <span className="text-xs font-medium text-[var(--color-text-primary)] truncate">
+              {student.name}
+            </span>
+            <Gender3DIcon gender={student.gender} size="md" />
+          </div>
+
+          <select
+            aria-label={`${student.name} 반 이동`}
+            value=""
+            onDoubleClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              if (e.target.value === '') return;
+              void handleMoveStudent(
+                student.id,
+                student.currentClass,
+                Number(e.target.value),
+              );
+            }}
+            className="h-7 pointer-coarse:h-9 px-1.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] focus:bg-[var(--color-surface)] text-2xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 opacity-80 group-hover:opacity-100 focus:opacity-100 transition-opacity duration-150 cursor-pointer shrink-0"
+          >
+            <option value="" disabled hidden>
+              이동
+            </option>
+            {Array.from({ length: room.nextClassCount }, (_, i) => i + 1)
+              .filter((cNum) => cNum !== student.assignedClass)
+              .map((cNum) => (
+                <option key={cNum} value={cNum}>
+                  {getNewClassLabel(cNum)}
+                </option>
+              ))}
+            <option value={0}>미배정</option>
+          </select>
+        </div>
+
+        {subInfo && <div className="pl-[3.6rem]">{subInfo}</div>}
+      </div>
+    );
+  };
+
+  const getOrderedStudentsForClass = (students: StudentRecord[]): StudentRecord[] =>
+    orderStudentsForClass(students, boardViewStyle);
+
+  const renderFullscreenStudentTile = (student: StudentRecord, showNewNum = true) => {
+    const conflict = conflictStudentMap.get(student.id);
+    const originTheme = getClassColorTheme(student.currentClass);
+    const isTransfer = isTransferStudent(student);
+    const isHomonym = analysis.homonymNames.has(student.name.trim());
+    const newNum = showNewNum ? newNumberByStudentId.get(student.id) : undefined;
+    const otherTags = student.considerations.filter((t) => !isTransferTag(t));
+
+    const tooltipParts = [
+      `기존 ${student.currentClass}반 ${student.studentNumber}번 ${student.name} (${student.gender})`,
+      newNum ? `신배정 ${getNewClassLabel(student.assignedClass)} ${newNum}번` : '미배정',
+      isTransfer ? '전출예정(맨 뒷번호)' : '',
+      conflict ? `주의/충돌: ${conflict.labels.join(', ')}` : '',
+      otherTags.length > 0 ? `참고: ${otherTags.join(', ')}` : '',
+      student.separationTargets.length > 0 ? `분리: ${student.separationTargets.join(', ')}` : '',
+      student.note ? `비고: ${student.note}` : '',
+      student.assignedClass > 0 ? '더블클릭 시 미배정으로 이동' : '',
+    ].filter(Boolean);
+
+    const statusTag = conflict ? (
+      <span
+        className={`truncate font-semibold ${
+          conflict.severity === 'warning'
+            ? 'text-amber-700 dark:text-amber-300'
+            : 'text-red-600 dark:text-red-400'
+        }`}
+      >
+        {conflict.labels[0]}
+      </span>
+    ) : isTransfer ? (
+      <span className="truncate font-semibold text-amber-700 dark:text-amber-300">전출</span>
+    ) : isHomonym ? (
+      <span className="truncate font-medium text-amber-700 dark:text-amber-400">동명</span>
+    ) : showDetails && otherTags.length > 0 ? (
+      <span className="truncate text-[var(--color-text-secondary)]">{otherTags[0]}</span>
+    ) : showDetails && student.separationTargets.length > 0 ? (
+      <span className="truncate text-[var(--color-text-secondary)]">분리</span>
+    ) : null;
+
+    return (
+      <div
+        key={student.id}
+        draggable
+        title={tooltipParts.join(' · ')}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (student.assignedClass > 0) {
+            void handleMoveStudent(student.id, student.currentClass, 0);
+          }
+        }}
+        onDragStart={() =>
+          setDraggingStudent({
+            studentId: student.id,
+            originClass: student.currentClass,
+          })
+        }
+        onDragEnd={() => {
+          setDraggingStudent(null);
+          setDragOverClass(null);
+        }}
+        className={`group text-left rounded-lg border px-2 py-1.5 transition-colors duration-150 cursor-grab active:cursor-grabbing select-none ${
+          conflict?.severity === 'error'
+            ? 'bg-red-500/[0.08] dark:bg-red-500/[0.15] border-red-400/60 hover:border-red-500'
+            : conflict?.severity === 'warning'
+              ? 'bg-amber-500/[0.09] dark:bg-amber-500/[0.16] border-amber-400/60 hover:border-amber-500'
+              : isTransfer
+                ? 'bg-amber-50 dark:bg-amber-500/[0.14] border-amber-400/50 hover:border-amber-500'
+                : 'bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)] hover:border-[var(--color-border)]'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-1 min-w-0">
+          <div className="flex items-baseline gap-1 min-w-0">
+            {newNum !== undefined && (
+              <span
+                className={`font-mono-num text-[10px] shrink-0 ${
+                  isTransfer
+                    ? 'font-bold text-amber-700 dark:text-amber-300'
+                    : 'text-[var(--color-text-muted)]'
+                }`}
+              >
+                {newNum}
+              </span>
+            )}
+            <span className="text-[13px] font-semibold leading-tight text-[var(--color-text-primary)] whitespace-nowrap">
+              {student.name}
+            </span>
+          </div>
+          <Gender3DIcon gender={student.gender} size="md" />
+        </div>
+
+        <div className="mt-1 flex items-center justify-between gap-1 text-[10px] leading-none min-w-0">
+          <span
+            className={`inline-flex items-center px-1 py-0.5 rounded font-mono-num font-bold shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+          >
+            {student.currentClass}-{student.studentNumber}
+          </span>
+          {statusTag}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="w-full space-y-5">
+      {/* 1. Top Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-xl font-bold tracking-tight text-[var(--color-text-primary)]">
+            학년현황판 · {newClassRangeText}
+          </h1>
+          <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+            {room.schoolName} {getGradeLabel(room.grade)} · 학급당 최대정원{' '}
+            <span className="font-mono-num">{room.maxStudentsPerClass}명</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={analysis.totalActive === 0}
+            onClick={() => setIsFullscreen(true)}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-40 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+            전체 화면
+          </button>
+          <button
+            type="button"
+            disabled={busy || assignedCount === 0}
+            onClick={() => setConfirmResetOpen(true)}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-40 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            초기화
+          </button>
+          <button
+            type="button"
+            disabled={busy || analysis.totalActive === 0}
+            onClick={() => void handleAutoAssign()}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            {busy ? '편성 중...' : '자동 균등 편성'}
+          </button>
+        </div>
+      </div>
+
+      {/* 1.5 KPI Summary Strip (Flat 4-column bar) */}
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--color-border-subtle)] overflow-hidden">
+        <div className="px-4 py-3">
+          <div className="text-2xs font-medium text-[var(--color-text-secondary)]">편성 대상 인원</div>
+          <div className="mt-1 flex items-center gap-2">
+            <span className="text-lg font-bold font-mono-num text-[var(--color-text-primary)]">
+              {analysis.totalActive}명
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-2xs font-mono-num text-[var(--color-text-secondary)]">
+              <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium">
+                <Gender3DIcon gender="남" size="xs" />
+                {analysis.totalMale}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 font-medium">
+                <Gender3DIcon gender="여" size="xs" />
+                {analysis.totalFemale}
+              </span>
+            </span>
+          </div>
+          {analysis.transferredStudents.length > 0 && (
+            <div className="mt-0.5 text-2xs font-mono-num text-[var(--color-warning)]">
+              전출예정 {analysis.transferredStudents.length}명 (맨 끝번호)
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-3">
+          <div className="flex items-center justify-between text-2xs font-medium text-[var(--color-text-secondary)]">
+            <span>편성 진행률</span>
+            <span className="font-mono-num">
+              {assignedCount}/{analysis.totalActive}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center gap-2.5">
+            <span className="text-lg font-bold font-mono-num text-[var(--color-text-primary)]">
+              {assignRate}%
+            </span>
+            <div className="flex-1 h-1.5 rounded-full bg-[var(--color-surface-subtle)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#0062CC] transition-[width] duration-150"
+                style={{ width: `${assignRate}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="px-4 py-3">
+          <div className="text-2xs font-medium text-[var(--color-text-secondary)]">충돌 · 주의 현황</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span
+              className={`text-lg font-bold font-mono-num ${
+                errorConflicts.length > 0
+                  ? 'text-[var(--color-danger)]'
+                  : warningConflicts.length > 0
+                    ? 'text-[var(--color-warning)]'
+                    : 'text-[var(--color-success)]'
+              }`}
+            >
+              {errorConflicts.length > 0
+                ? `충돌 ${errorConflicts.length}건`
+                : warningConflicts.length > 0
+                  ? `주의 ${warningConflicts.length}건`
+                  : '충돌 없음'}
+            </span>
+            {errorConflicts.length > 0 && warningConflicts.length > 0 && (
+              <span className="text-2xs font-mono-num text-[var(--color-warning)]">
+                주의 {warningConflicts.length}건
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="px-4 py-3">
+          <div className="text-2xs font-medium text-[var(--color-text-secondary)]">반별 입력 완료</div>
+          <div className="mt-1 flex items-baseline gap-1.5">
+            <span className="text-lg font-bold font-mono-num text-[var(--color-text-primary)]">
+              {analysis.completedClassCount}/{room.classCount}반
+            </span>
+            <span className="text-2xs font-mono-num text-[var(--color-text-secondary)]">
+              동명이인 {analysis.homonymNames.size}건
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Conflict / Warning Banner */}
+      {analysis.conflicts.length > 0 && (
+        <div
+          className={`rounded-xl px-4 py-2.5 flex flex-col gap-1.5 border ${
+            errorConflicts.length > 0
+              ? 'bg-red-500/[0.06] dark:bg-red-500/[0.12] border-red-500/20'
+              : 'bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border-amber-500/25'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-2 text-xs font-semibold ${
+              errorConflicts.length > 0
+                ? 'text-red-700 dark:text-red-300'
+                : 'text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>확인 필요 {analysis.conflicts.length}건</span>
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#424245] dark:text-[#D1D1D6]">
+            {analysis.conflicts.map((c) => (
+              <span key={c.id}>
+                <strong
+                  className={
+                    c.severity === 'warning'
+                      ? 'text-amber-800 dark:text-amber-300'
+                      : 'text-red-700 dark:text-red-300'
+                  }
+                >
+                  {c.title}
+                </strong>{' '}
+                · {c.detail}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 2. Clean Control Bar (Row 1: View Mode / Row 2 on small screens: Search & Filter) */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pb-3 border-b border-[var(--color-border-subtle)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('board')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                workspaceTab === 'board'
+                  ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+              }`}
+            >
+              편성반 보드
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('originTable')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                workspaceTab === 'originTable'
+                  ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+              }`}
+            >
+              기존 반별 표
+            </button>
+          </div>
+
+          {workspaceTab === 'board' && (
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
+                {(
+                  [
+                    ['byOrigin', '기존반순'],
+                    ['byName', '이름순'],
+                    ['byGender', '성별순'],
+                  ] as [BoardViewStyle, string][]
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setBoardViewStyle(val)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      boardViewStyle === val
+                        ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {layoutOptions.length > 0 && (
+                <div
+                  className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
+                  role="group"
+                  aria-label="반 배치 열 수 선택"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 mx-1.5 text-[var(--color-text-muted)] shrink-0" />
+                  {layoutOptions.map((opt) => (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      onClick={() => handleSelectBoardColumnsMode(opt.value)}
+                      title={opt.title}
+                      className={`px-2 py-1 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                        isLayoutOptionActive(opt.value)
+                          ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                          : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowDetails((prev) => !prev)}
+                className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                  showDetails
+                    ? 'bg-black/[0.06] dark:bg-white/[0.1] text-[var(--color-text-primary)]'
+                    : 'text-[var(--color-text-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                }`}
+                title="배정참고사항 표시/숨김"
+              >
+                {showDetails ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                참고사항
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="학생·참고사항 검색"
+              className="h-8 pl-8 pr-3 w-44 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+            />
+          </div>
+
+          <select
+            aria-label="기존 반 필터"
+            value={originClassFilter}
+            onChange={(e) => setOriginClassFilter(Number(e.target.value))}
+            className="h-8 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+          >
+            <option value={0}>기존반: 전체</option>
+            {Array.from({ length: room.classCount }, (_, i) => {
+              const cNum = i + 1;
+              const teacher = teacherByClass.get(cNum);
+              return (
+                <option key={cNum} value={cNum}>
+                  기존 {cNum}반{teacher ? ` (${teacher})` : ''}
+                </option>
+              );
+            })}
+          </select>
+
+          <select
+            aria-label="참고사항 필터"
+            value={tagFilter}
+            onChange={(e) => setTagFilter(e.target.value)}
+            className="h-8 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+          >
+            <option value="all">조건: 전체</option>
+            <option value="transferred">전출예정</option>
+            <option value="homonym">동명이인</option>
+            <option value="conflict">배정 충돌</option>
+            {room.considerationTags
+              .filter((t) => t !== '전출예정')
+              .map((tag) => (
+                <option key={tag} value={tag}>
+                  {tag}
+                </option>
+              ))}
+          </select>
+        </div>
+      </div>
+
+      {/* 3. PRIMARY WORKSPACE */}
+      {analysis.totalActive === 0 ? (
+        <section className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] py-16 px-6 text-center">
+          <Users className="w-9 h-9 mx-auto text-[var(--color-text-muted)] mb-3" />
+          <h2 className="text-base font-bold text-[var(--color-text-primary)]">
+            아직 등록된 학생 명부가 없습니다
+          </h2>
+          <p className="mt-1.5 text-xs text-[var(--color-text-secondary)] max-w-md mx-auto">
+            먼저 반별 자료 입력에서 학생 명부를 등록하면 자동 균등 편성과 충돌 검사를 바로 실행할 수 있습니다.
+          </p>
+          <button
+            type="button"
+            onClick={() => onJumpToClass(1)}
+            className="mt-5 inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+          >
+            1반 명부 입력하러 가기
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      ) : workspaceTab === 'board' ? (
+        <>
+          <section className="space-y-2.5">
+            {/* Slim Inline Origin-Class Color Key */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-[var(--color-text-secondary)]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>기존반:</span>
+                {Array.from({ length: room.classCount }, (_, i) => {
+                  const cNum = i + 1;
+                  const theme = getClassColorTheme(cNum);
+                  const active = originClassFilter === cNum;
+                  return (
+                    <button
+                      key={cNum}
+                      type="button"
+                      onClick={() => setOriginClassFilter(active ? 0 : cNum)}
+                      className={`inline-flex items-center gap-1 cursor-pointer transition-opacity duration-150 ${
+                        originClassFilter > 0 && !active ? 'opacity-40 hover:opacity-80' : 'opacity-100'
+                      }`}
+                    >
+                      <span className={`w-2 h-2 rounded-xs ${theme.swatchBg}`} />
+                      <span className={`font-semibold ${theme.titleText}`}>{cNum}반</span>
+                    </button>
+                  );
+                })}
+                {originClassFilter > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOriginClassFilter(0)}
+                    className="text-[var(--color-primary)] hover:underline font-medium cursor-pointer"
+                  >
+                    전체
+                  </button>
+                )}
+              </div>
+              <span>드래그·이동 선택으로 반 조정 · 더블클릭 시 미배정</span>
+            </div>
+
+            {/* New Classes Board */}
+            <div className="overflow-x-auto pb-1">
+              <div
+                className="grid gap-[clamp(0.5rem,0.35rem+0.4vw,0.85rem)] items-start"
+                style={{
+                  gridTemplateColumns: `repeat(${effectiveBoardCols}, minmax(${normalBoardMinColWidth}, 1fr))`,
+                }}
+              >
+                {analysis.newClasses.map((nc) => {
+                  const visibleStudents = nc.students.filter(matchesFilter);
+                  const isOver = dragOverClass === nc.classNumber;
+                  const newClassName = getNewClassLabel(nc.classNumber);
+
+                  const originCounts = Array.from({ length: room.classCount }, (_, i) => {
+                    const cNum = i + 1;
+                    return {
+                      classNumber: cNum,
+                      count: nc.students.filter((s) => s.currentClass === cNum).length,
+                    };
+                  }).filter((x) => x.count > 0);
+
+                  const orderedVisible = getOrderedStudentsForClass(visibleStudents);
+                  const regularStudents = orderedVisible.filter((s) => !isTransferStudent(s));
+                  const transferStudents = orderedVisible.filter(isTransferStudent);
+
+                  const groupedByOrigin = Array.from({ length: room.classCount }, (_, i) => {
+                    const cNum = i + 1;
+                    return {
+                      classNumber: cNum,
+                      students: regularStudents.filter((s) => s.currentClass === cNum),
+                    };
+                  }).filter((g) => g.students.length > 0);
+
+                  const maleList = regularStudents.filter((s) => s.gender === '남');
+                  const femaleList = regularStudents.filter((s) => s.gender === '여');
+
+                  return (
+                    <div
+                      key={nc.classNumber}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOverClass(nc.classNumber);
+                      }}
+                      onDragLeave={() => setDragOverClass(null)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragOverClass(null);
+                        if (draggingStudent) {
+                          void handleMoveStudent(
+                            draggingStudent.studentId,
+                            draggingStudent.originClass,
+                            nc.classNumber,
+                          );
+                          setDraggingStudent(null);
+                        }
+                      }}
+                      className={`bg-[var(--color-surface)] rounded-xl border overflow-hidden transition-colors duration-150 flex flex-col min-w-0 ${
+                        isOver
+                          ? 'ring-2 ring-[#0062CC]/40 border-[#0062CC]'
+                          : nc.isOverQuota
+                            ? 'border-red-500/50'
+                            : 'border-[var(--color-border)]'
+                      }`}
+                    >
+                      <div className="px-3.5 py-3 border-b border-[var(--color-border-subtle)]">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <h2 className="text-base font-bold text-[var(--color-text-primary)]">
+                            {newClassName}
+                          </h2>
+                          <span
+                            className={`text-sm font-mono-num font-bold ${
+                              nc.isOverQuota
+                                ? 'text-[var(--color-danger)]'
+                                : 'text-[var(--color-text-primary)]'
+                            }`}
+                          >
+                            {nc.activeCount}
+                            <span className="text-2xs font-normal text-[var(--color-text-secondary)]">
+                              /{room.maxStudentsPerClass}
+                            </span>
+                          </span>
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-2xs font-mono-num text-[var(--color-text-secondary)]">
+                          <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium">
+                            <Gender3DIcon gender="남" size="xs" />
+                            {nc.male}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 font-medium">
+                            <Gender3DIcon gender="여" size="xs" />
+                            {nc.female}
+                          </span>
+                          {nc.specialEd > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>특수 {nc.specialEd}</span>
+                            </>
+                          )}
+                          {nc.transferredOut > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[var(--color-warning)] font-medium">
+                                전출 {nc.transferredOut}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {originCounts.length > 0 && (
+                          <div className="mt-1 text-2xs font-mono-num text-[var(--color-text-secondary)] truncate">
+                            {originCounts.map((item) => `${item.classNumber}반 ${item.count}`).join(' · ')}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto min-h-[10rem]">
+                        {visibleStudents.length === 0 ? (
+                          <div className="py-12 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+                            배정된 학생 없음
+                          </div>
+                        ) : boardViewStyle === 'byOrigin' ? (
+                          <div>
+                            {groupedByOrigin.map((group) => {
+                              const gTheme = getClassColorTheme(group.classNumber);
+                              return (
+                                <div key={group.classNumber}>
+                                  <div className="px-3 py-1 bg-[var(--color-surface-subtle)] border-y first:border-t-0 border-[var(--color-border-subtle)] flex items-center justify-between">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className={`w-2 h-2 rounded-xs ${gTheme.swatchBg}`} />
+                                      <span className={`text-2xs font-bold ${gTheme.titleText}`}>
+                                        {group.classNumber}반
+                                      </span>
+                                    </div>
+                                    <span className="text-2xs font-mono-num text-[var(--color-text-secondary)]">
+                                      {group.students.length}명
+                                    </span>
+                                  </div>
+                                  <div className="divide-y divide-[var(--color-border-subtle)]">
+                                    {group.students.map((student) => renderFlatStudentRow(student))}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {transferStudents.length > 0 && (
+                              <div>
+                                <div className="px-3 py-1 bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border-y border-amber-500/20 flex items-center justify-between text-2xs">
+                                  <span className="font-semibold text-[var(--color-warning)]">
+                                    전출예정 (뒷번호)
+                                  </span>
+                                  <span className="font-mono-num text-[var(--color-warning)]">
+                                    {transferStudents.length}명
+                                  </span>
+                                </div>
+                                <div className="divide-y divide-[var(--color-border-subtle)]">
+                                  {transferStudents.map((student) => renderFlatStudentRow(student))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : boardViewStyle === 'byGender' ? (
+                          <div>
+                            {maleList.length > 0 && (
+                              <div>
+                                <div className="px-3 py-1 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex items-center justify-between text-2xs">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-sky-700 dark:text-sky-300">
+                                    <Gender3DIcon gender="남" size="xs" />
+                                    남학생
+                                  </span>
+                                  <span className="font-mono-num text-[var(--color-text-secondary)]">
+                                    {maleList.length}명
+                                  </span>
+                                </div>
+                                <div className="divide-y divide-[var(--color-border-subtle)]">
+                                  {maleList.map((student) => renderFlatStudentRow(student))}
+                                </div>
+                              </div>
+                            )}
+                            {femaleList.length > 0 && (
+                              <div>
+                                <div className="px-3 py-1 bg-[var(--color-surface-subtle)] border-y border-[var(--color-border-subtle)] flex items-center justify-between text-2xs">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700 dark:text-rose-300">
+                                    <Gender3DIcon gender="여" size="xs" />
+                                    여학생
+                                  </span>
+                                  <span className="font-mono-num text-[var(--color-text-secondary)]">
+                                    {femaleList.length}명
+                                  </span>
+                                </div>
+                                <div className="divide-y divide-[var(--color-border-subtle)]">
+                                  {femaleList.map((student) => renderFlatStudentRow(student))}
+                                </div>
+                              </div>
+                            )}
+                            {transferStudents.length > 0 && (
+                              <div>
+                                <div className="px-3 py-1 bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border-y border-amber-500/20 flex items-center justify-between text-2xs">
+                                  <span className="font-semibold text-[var(--color-warning)]">
+                                    전출예정 (뒷번호)
+                                  </span>
+                                  <span className="font-mono-num text-[var(--color-warning)]">
+                                    {transferStudents.length}명
+                                  </span>
+                                </div>
+                                <div className="divide-y divide-[var(--color-border-subtle)]">
+                                  {transferStudents.map((student) => renderFlatStudentRow(student))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="divide-y divide-[var(--color-border-subtle)]">
+                              {regularStudents.map((student) => renderFlatStudentRow(student))}
+                            </div>
+                            {transferStudents.length > 0 && (
+                              <div>
+                                <div className="px-3 py-1 bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border-y border-amber-500/20 flex items-center justify-between text-2xs">
+                                  <span className="font-semibold text-[var(--color-warning)]">
+                                    전출예정 (뒷번호)
+                                  </span>
+                                  <span className="font-mono-num text-[var(--color-warning)]">
+                                    {transferStudents.length}명
+                                  </span>
+                                </div>
+                                <div className="divide-y divide-[var(--color-border-subtle)]">
+                                  {transferStudents.map((student) => renderFlatStudentRow(student))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Collapsible Unassigned Students Section (Flattened columns, no nested cards) */}
+          {analysis.unassignedStudents.length > 0 && (
+            <section
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverClass(0);
+              }}
+              onDragLeave={() => setDragOverClass(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverClass(null);
+                if (draggingStudent) {
+                  void handleMoveStudent(draggingStudent.studentId, draggingStudent.originClass, 0);
+                  setDraggingStudent(null);
+                }
+              }}
+              className={`rounded-xl border overflow-hidden transition-colors duration-150 ${
+                dragOverClass === 0
+                  ? 'border-[#0062CC] bg-[var(--color-primary-soft)]'
+                  : 'bg-[var(--color-surface)] border-[var(--color-border)]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setUnassignedOpen((prev) => !prev)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--color-surface-subtle)]/50 transition-colors duration-150"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-[var(--color-text-primary)]">
+                    미배정 ({analysis.unassignedStudents.length}명)
+                  </span>
+                  <span className="text-2xs text-[var(--color-text-secondary)]">
+                    드래그 또는 반 선택
+                  </span>
+                </div>
+                {unassignedOpen ? (
+                  <ChevronUp className="w-4 h-4 text-[var(--color-text-secondary)]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[var(--color-text-secondary)]" />
+                )}
+              </button>
+
+              {unassignedOpen && (
+                <div className="border-t border-[var(--color-border-subtle)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--color-border-subtle)]">
+                  {unassignedByClass.map((group) => {
+                    const theme = getClassColorTheme(group.classNumber);
+                    return (
+                      <div key={group.classNumber} className="min-w-0">
+                        <div className="px-3 py-2 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`w-2 h-2 rounded-xs shrink-0 ${theme.swatchBg}`} />
+                            <span className={`text-xs font-bold ${theme.titleText} shrink-0`}>
+                              {group.classNumber}반
+                            </span>
+                            {group.teacherName && (
+                              <span className="text-2xs text-[var(--color-text-secondary)] truncate">
+                                {group.teacherName}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-2xs font-mono-num text-[var(--color-text-secondary)] shrink-0">
+                            {group.totalUnassigned}명
+                          </span>
+                        </div>
+
+                        <div className="max-h-[clamp(12rem,28vh,20rem)] overflow-y-auto divide-y divide-[var(--color-border-subtle)]">
+                          {group.visibleStudents.length === 0 ? (
+                            <div className="py-5 text-center text-2xs text-[var(--color-text-muted)]">
+                              {group.totalUnassigned === 0 ? '배정 완료' : '일치 없음'}
+                            </div>
+                          ) : (
+                            group.visibleStudents.map((student) => (
+                              <div
+                                key={student.id}
+                                draggable
+                                onDragStart={() =>
+                                  setDraggingStudent({
+                                    studentId: student.id,
+                                    originClass: student.currentClass,
+                                  })
+                                }
+                                onDragEnd={() => {
+                                  setDraggingStudent(null);
+                                  setDragOverClass(null);
+                                }}
+                                className="px-3 py-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.04] cursor-grab active:cursor-grabbing"
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="font-mono-num text-2xs text-[var(--color-text-secondary)] w-4 text-right shrink-0">
+                                      {student.studentNumber}
+                                    </span>
+                                    <span className="text-xs font-medium text-[var(--color-text-primary)] truncate">
+                                      {student.name}
+                                    </span>
+                                    <Gender3DIcon gender={student.gender} size="sm" />
+                                  </div>
+
+                                  <select
+                                    aria-label={`${student.name} 새 편성반 배정`}
+                                    value={0}
+                                    onChange={(e) =>
+                                      void handleMoveStudent(
+                                        student.id,
+                                        student.currentClass,
+                                        Number(e.target.value),
+                                      )
+                                    }
+                                    className="h-7 pointer-coarse:h-9 px-1.5 rounded-md border border-[#0062CC]/25 bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/15 text-2xs font-semibold text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 cursor-pointer shrink-0"
+                                  >
+                                    <option value={0}>배정</option>
+                                    {Array.from({ length: room.nextClassCount }, (_, i) => (
+                                      <option key={i + 1} value={i + 1}>
+                                        {getNewClassLabel(i + 1)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="pl-5">{renderStudentSubInfo(student)}</div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      ) : (
+        /* TAB 2: Responsive Multi-Column Grid (Eliminates nested X+Y scrolling) */
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 items-start">
+          {sheets.map((sheet) => {
+            const theme = getClassColorTheme(sheet.classNumber);
+            const studentsInSheet = sheet.students
+              .map((s) => ({ ...s, currentClass: sheet.classNumber }))
+              .filter(matchesFilter)
+              .sort((a, b) => a.studentNumber - b.studentNumber);
+
+            const unassignedInSheet = sheet.students.filter(
+              (s) =>
+                !s.assignedClass ||
+                s.assignedClass < 1 ||
+                s.assignedClass > room.nextClassCount,
+            ).length;
+
+            return (
+              <div
+                key={sheet.classNumber}
+                className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden min-w-0"
+              >
+                <div className="px-3.5 py-2.5 border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`w-2 h-2 rounded-xs shrink-0 ${theme.swatchBg}`} />
+                    <h3 className="text-sm font-bold text-[var(--color-text-primary)] shrink-0">
+                      기존 {sheet.classNumber}반
+                    </h3>
+                    <span className="text-2xs text-[var(--color-text-secondary)] truncate">
+                      {sheet.teacherName || ''}
+                    </span>
+                  </div>
+                  <span className="text-2xs font-mono-num text-[var(--color-text-secondary)] shrink-0">
+                    {studentsInSheet.length}명
+                    {unassignedInSheet > 0 ? ` · 미배정 ${unassignedInSheet}` : ''}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-[var(--color-border-subtle)] max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto">
+                  {studentsInSheet.length === 0 ? (
+                    <div className="py-10 text-center text-2xs text-[var(--color-text-muted)]">
+                      표시할 학생 없음
+                    </div>
+                  ) : (
+                    studentsInSheet.map((student) => {
+                      const conflict = conflictStudentMap.get(student.id);
+                      return (
+                        <div
+                          key={student.id}
+                          title={
+                            student.assignedClass > 0
+                              ? '더블클릭 시 미배정으로 이동'
+                              : undefined
+                          }
+                          onDoubleClick={() => {
+                            if (student.assignedClass > 0) {
+                              void handleMoveStudent(student.id, student.currentClass, 0);
+                            }
+                          }}
+                          className={`px-3 py-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.04] transition-colors duration-150 select-none ${
+                            conflict?.severity === 'error'
+                              ? 'bg-red-500/[0.06] dark:bg-red-500/[0.12]'
+                              : conflict?.severity === 'warning'
+                                ? 'bg-amber-500/[0.08] dark:bg-amber-500/[0.14]'
+                                : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono-num text-2xs text-[var(--color-text-secondary)] w-4 text-right shrink-0">
+                                {student.studentNumber}
+                              </span>
+                              <span className="text-xs font-medium text-[var(--color-text-primary)] truncate">
+                                {student.name}
+                              </span>
+                              <Gender3DIcon gender={student.gender} size="md" />
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <select
+                                aria-label={`${student.name} 편성반 변경`}
+                                value={student.assignedClass}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                onChange={(e) =>
+                                  void handleMoveStudent(
+                                    student.id,
+                                    student.currentClass,
+                                    Number(e.target.value),
+                                  )
+                                }
+                                className={`h-7 pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
+                                  student.assignedClass > 0
+                                    ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
+                                    : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)]'
+                                }`}
+                              >
+                                <option value={0}>미배정</option>
+                                {Array.from({ length: room.nextClassCount }, (_, i) => (
+                                  <option key={i + 1} value={i + 1}>
+                                    {getNewClassLabel(i + 1)}
+                                  </option>
+                                ))}
+                              </select>
+                              {student.assignedClass > 0 && newNumberByStudentId.has(student.id) && (
+                                <span
+                                  className={`font-mono-num text-2xs shrink-0 ${
+                                    isTransferStudent(student)
+                                      ? 'font-bold text-amber-700 dark:text-amber-300'
+                                      : 'text-[var(--color-text-secondary)]'
+                                  }`}
+                                  title={
+                                    isTransferStudent(student)
+                                      ? `신배정반 ${newNumberByStudentId.get(student.id)}번 (전출예정 맨 끝번호)`
+                                      : `신배정반 ${newNumberByStudentId.get(student.id)}번`
+                                  }
+                                >
+                                  {newNumberByStudentId.get(student.id)}번
+                                </span>
+                              )}
+                              {conflict ? (
+                                <span
+                                  className={`text-2xs font-semibold ${
+                                    conflict.severity === 'warning'
+                                      ? 'text-[var(--color-warning)]'
+                                      : 'text-[var(--color-danger)]'
+                                  }`}
+                                >
+                                  {conflict.severity === 'warning' ? '주의' : '충돌'}
+                                </span>
+                              ) : student.assignedClass > 0 ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-success)]" />
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="pl-5">{renderStudentSubInfo(student)}</div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {/* 4. Compact Bottom Status Footer */}
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <span className="font-semibold text-[var(--color-text-primary)]">
+            입력 현황 {analysis.completedClassCount}/{room.classCount}반
+          </span>
+          {sheets.map((sh) => {
+            const theme = getClassColorTheme(sh.classNumber);
+            return (
+              <button
+                key={sh.classNumber}
+                type="button"
+                onClick={() => onJumpToClass(sh.classNumber)}
+                className="inline-flex items-center gap-1.5 hover:underline text-[var(--color-text-secondary)] cursor-pointer"
+              >
+                <span className={`w-2 h-2 rounded-xs ${theme.swatchBg}`} />
+                <span className="font-semibold text-[var(--color-text-primary)]">
+                  {sh.classNumber}반
+                </span>
+                <span className="text-[var(--color-text-secondary)]">
+                  {sh.teacherName || '담임'}
+                </span>
+                <span className="font-mono-num text-[var(--color-text-secondary)]">
+                  {sh.students.length}명
+                </span>
+                <span
+                  className={
+                    sh.status === 'completed'
+                      ? 'text-[var(--color-success)] font-medium'
+                      : sh.status === 'in_progress'
+                        ? 'text-[var(--color-warning)]'
+                        : 'text-[var(--color-text-muted)]'
+                  }
+                >
+                  {sh.status === 'completed'
+                    ? '완료'
+                    : sh.status === 'in_progress'
+                      ? '작성중'
+                      : '대기'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs font-mono-num text-[var(--color-text-secondary)]">
+          <span>
+            동명이인{' '}
+            {analysis.homonymNames.size > 0
+              ? `${analysis.homonymNames.size}건 (${Array.from(analysis.homonymNames)
+                  .slice(0, 3)
+                  .join(', ')})`
+              : '없음'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>정원외 {analysis.totalOutOfQuota}명</span>
+          <span aria-hidden="true">·</span>
+          <span>최대정원 {room.maxStudentsPerClass}명</span>
+        </div>
+      </div>
+
+      {/* Fullscreen All-Students Name-Grid Overlay (Uses 100% viewport, multi-column tile matrix) */}
+      {isFullscreen && analysis.totalActive > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="학년현황판 전체 화면"
+          className="fixed inset-0 z-50 h-dvh w-screen bg-[var(--color-bg-canvas)] flex flex-col overflow-hidden"
+        >
+          {/* Slim Fullscreen Top Bar */}
+          <div className="shrink-0 px-3 py-2 bg-[var(--color-surface)] border-b border-[var(--color-border)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+              <h2 className="font-display text-sm font-bold text-[var(--color-text-primary)] whitespace-nowrap">
+                {getGradeLabel(room.grade)} 편성 전체 현황 · {newClassRangeText}
+              </h2>
+              <div className="hidden sm:flex items-center gap-2 text-2xs font-mono-num text-[var(--color-text-secondary)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span>대상 {analysis.totalActive}명</span>
+                  <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium">
+                    <Gender3DIcon gender="남" size="xs" />
+                    {analysis.totalMale}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400 font-medium">
+                    <Gender3DIcon gender="여" size="xs" />
+                    {analysis.totalFemale}
+                  </span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>편성 {assignRate}%</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    errorConflicts.length > 0
+                      ? 'text-[var(--color-danger)] font-semibold'
+                      : warningConflicts.length > 0
+                        ? 'text-[var(--color-warning)] font-semibold'
+                        : 'text-[var(--color-success)]'
+                  }
+                >
+                  {errorConflicts.length > 0
+                    ? `충돌 ${errorConflicts.length}건`
+                    : warningConflicts.length > 0
+                      ? `주의 ${warningConflicts.length}건`
+                      : '충돌 없음'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {/* Sort control */}
+              <div className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
+                {(
+                  [
+                    ['byOrigin', '기존반순'],
+                    ['byName', '이름순'],
+                    ['byGender', '성별순'],
+                  ] as [BoardViewStyle, string][]
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setBoardViewStyle(val)}
+                    className={`px-2 py-1 rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      boardViewStyle === val
+                        ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {layoutOptions.length > 0 && (
+                <div
+                  className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
+                  role="group"
+                  aria-label="전체 화면 반 배치 열 수 선택"
+                >
+                  <LayoutGrid className="w-3 h-3 mx-1 text-[var(--color-text-muted)] shrink-0" />
+                  {layoutOptions.map((opt) => (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      onClick={() => handleSelectBoardColumnsMode(opt.value)}
+                      title={opt.title}
+                      className={`px-2 py-1 rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                        isLayoutOptionActive(opt.value)
+                          ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                          : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowDetails((prev) => !prev)}
+                className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                  showDetails
+                    ? 'bg-black/[0.06] dark:bg-white/[0.1] text-[var(--color-text-primary)]'
+                    : 'text-[var(--color-text-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                }`}
+                title="참고사항 표시/숨김"
+              >
+                {showDetails ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                참고
+              </button>
+
+              <div className="relative">
+                <Search className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="이름 검색"
+                  className="h-7 pl-6 pr-2 w-28 sm:w-32 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border)] text-2xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                />
+              </div>
+
+              <select
+                aria-label="전체 화면 기존반 필터"
+                value={originClassFilter}
+                onChange={(e) => setOriginClassFilter(Number(e.target.value))}
+                className="h-7 px-2 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border)] text-2xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+              >
+                <option value={0}>기존반: 전체</option>
+                {Array.from({ length: room.classCount }, (_, i) => (
+                  <option key={i + 1} value={i + 1}>
+                    {i + 1}반
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="전체 화면 조건 필터"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="h-7 px-2 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border)] text-2xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+              >
+                <option value="all">조건: 전체</option>
+                <option value="transferred">전출예정</option>
+                <option value="homonym">동명이인</option>
+                <option value="conflict">배정 충돌</option>
+                {room.considerationTags
+                  .filter((t) => t !== '전출예정')
+                  .map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
+                    </option>
+                  ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={busy || assignedCount === 0}
+                onClick={() => setConfirmResetOpen(true)}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-40 text-2xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                title="신학년도 반 배정 초기화"
+              >
+                <RotateCcw className="w-3 h-3" />
+                초기화
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAutoAssign()}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-2xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Wand2 className="w-3 h-3" />
+                {busy ? '편성 중...' : '자동 편성'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] border border-[var(--color-border)] text-2xs font-semibold text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Minimize2 className="w-3 h-3" />
+                닫기 (ESC)
+              </button>
+            </div>
+          </div>
+
+          {/* Slim Conflict Bar (if any) */}
+          {analysis.conflicts.length > 0 && (
+            <div
+              className={`shrink-0 px-3 py-1.5 border-b flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs ${
+                errorConflicts.length > 0
+                  ? 'bg-red-500/[0.08] dark:bg-red-500/[0.14] border-red-500/20 text-red-700 dark:text-red-300'
+                  : 'bg-amber-500/[0.09] dark:bg-amber-500/[0.15] border-amber-500/25 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1 font-bold shrink-0">
+                <AlertTriangle className="w-3 h-3" />
+                확인 {analysis.conflicts.length}건
+              </span>
+              {analysis.conflicts.map((c) => (
+                <span key={c.id} className="text-[var(--color-text-primary)]">
+                  <strong
+                    className={
+                      c.severity === 'warning'
+                        ? 'text-amber-800 dark:text-amber-300'
+                        : 'text-red-700 dark:text-red-300'
+                    }
+                  >
+                    {c.title}
+                  </strong>{' '}
+                  ({c.detail})
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Main Fullscreen Multi-Class Name-Tile Matrix */}
+          <div className="flex-1 min-h-0 overflow-auto p-2.5">
+            <div
+              className="grid gap-2.5 min-h-full items-stretch"
+              style={{
+                gridTemplateColumns: `repeat(${effectiveBoardCols}, minmax(${fullscreenBoardMinColWidth}, 1fr))`,
+                gridAutoRows:
+                  boardRowCount === 1
+                    ? undefined
+                    : boardRowCount === 2
+                      ? 'minmax(250px, 1fr)'
+                      : 'minmax(230px, auto)',
+              }}
+            >
+              {analysis.newClasses.map((nc) => {
+                const orderedVisible = getOrderedStudentsForClass(
+                  nc.students.filter(matchesFilter),
+                );
+                const isOver = dragOverClass === nc.classNumber;
+                const newClassName = getNewClassLabel(nc.classNumber);
+
+                const originCounts = Array.from({ length: room.classCount }, (_, i) => {
+                  const cNum = i + 1;
+                  return {
+                    classNumber: cNum,
+                    count: nc.students.filter((s) => s.currentClass === cNum).length,
+                  };
+                }).filter((x) => x.count > 0);
+
+                return (
+                  <div
+                    key={nc.classNumber}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverClass(nc.classNumber);
+                    }}
+                    onDragLeave={() => setDragOverClass(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverClass(null);
+                      if (draggingStudent) {
+                        void handleMoveStudent(
+                          draggingStudent.studentId,
+                          draggingStudent.originClass,
+                          nc.classNumber,
+                        );
+                        setDraggingStudent(null);
+                      }
+                    }}
+                    className={`bg-[var(--color-surface)] rounded-xl border flex flex-col min-w-0 min-h-0 overflow-hidden transition-colors duration-150 ${
+                      isOver
+                        ? 'ring-2 ring-[#0062CC]/50 border-[#0062CC]'
+                        : nc.isOverQuota
+                          ? 'border-red-500/60'
+                          : 'border-[var(--color-border)]'
+                    }`}
+                  >
+                    {/* Compact Class Header */}
+                    <div className="shrink-0 px-2.5 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h3 className="text-sm font-bold text-[var(--color-text-primary)] whitespace-nowrap">
+                            {newClassName}
+                          </h3>
+                          <span className="inline-flex items-center gap-1 text-2xs font-mono-num text-[var(--color-text-secondary)] whitespace-nowrap">
+                            <span className="inline-flex items-center gap-0.5 text-sky-700 dark:text-sky-400 font-medium">
+                              <Gender3DIcon gender="남" size="xs" />
+                              {nc.male}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-0.5 text-rose-700 dark:text-rose-400 font-medium">
+                              <Gender3DIcon gender="여" size="xs" />
+                              {nc.female}
+                            </span>
+                            {nc.transferredOut > 0 && (
+                              <>
+                                {' · '}
+                                <span className="text-[var(--color-warning)] font-medium">
+                                  전출 {nc.transferredOut}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-xs font-mono-num font-bold shrink-0 ${
+                            nc.isOverQuota
+                              ? 'text-[var(--color-danger)]'
+                              : 'text-[var(--color-text-primary)]'
+                          }`}
+                        >
+                          {nc.activeCount}
+                          <span className="text-2xs font-normal text-[var(--color-text-secondary)]">
+                            /{room.maxStudentsPerClass}
+                          </span>
+                        </span>
+                      </div>
+
+                      {originCounts.length > 0 && (
+                        <div className="mt-0.5 text-[10px] font-mono-num text-[var(--color-text-muted)] truncate">
+                          {originCounts
+                            .map((item) => `${item.classNumber}반 ${item.count}`)
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Multi-Column Compact Name-Tile Grid (Shows all names at once) */}
+                    <div className="flex-1 min-h-0 overflow-y-auto p-2">
+                      {orderedVisible.length === 0 ? (
+                        <div className="py-10 text-center text-2xs text-[var(--color-text-muted)]">
+                          배정된 학생 없음
+                        </div>
+                      ) : (
+                        <div
+                          className="grid gap-1.5 content-start"
+                          style={{
+                            gridTemplateColumns: 'repeat(auto-fill, minmax(98px, 1fr))',
+                          }}
+                        >
+                          {orderedVisible.map((student) =>
+                            renderFullscreenStudentTile(student, true),
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Slim Unassigned Students Tray inside Fullscreen */}
+          {analysis.unassignedStudents.length > 0 && (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverClass(0);
+              }}
+              onDragLeave={() => setDragOverClass(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverClass(null);
+                if (draggingStudent) {
+                  void handleMoveStudent(
+                    draggingStudent.studentId,
+                    draggingStudent.originClass,
+                    0,
+                  );
+                  setDraggingStudent(null);
+                }
+              }}
+              className={`shrink-0 border-t transition-colors duration-150 ${
+                dragOverClass === 0
+                  ? 'border-[#0062CC] bg-[var(--color-primary-soft)]'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface)]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setFullscreenUnassignedOpen((prev) => !prev)}
+                className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--color-surface-subtle)]/60"
+              >
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-bold text-[var(--color-text-primary)]">
+                    미배정 학생 ({analysis.unassignedStudents.length}명)
+                  </span>
+                  <span className="text-2xs text-[var(--color-text-secondary)]">
+                    드래그하여 반 배정
+                  </span>
+                </div>
+                {fullscreenUnassignedOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
+                )}
+              </button>
+
+              {fullscreenUnassignedOpen && (
+                <div
+                  className="px-3 pb-2.5 max-h-[22vh] overflow-y-auto grid gap-1.5 content-start"
+                  style={{
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))',
+                  }}
+                >
+                  {analysis.unassignedStudents
+                    .filter(matchesFilter)
+                    .sort(
+                      (a, b) =>
+                        Number(isTransferStudent(a)) - Number(isTransferStudent(b)) ||
+                        a.currentClass - b.currentClass ||
+                        a.studentNumber - b.studentNumber,
+                    )
+                    .map((student) => renderFullscreenStudentTile(student, false))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        tone="danger"
+        title="반 배정 초기화"
+        description="모든 학생의 신학년도 반 배정이 미배정으로 초기화됩니다."
+        confirmLabel="초기화"
+        onConfirm={() => void handleResetAssignments()}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
+    </div>
+  );
+}
