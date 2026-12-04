@@ -491,6 +491,47 @@ export function GradeDashboardView({
     conflictStudentMap,
   ]);
 
+  const boardConsiderationSummary = useMemo(() => {
+    const countForStudents = (list: StudentRecord[], tag: string) =>
+      isTransferTag(tag)
+        ? list.filter(isTransferStudent).length
+        : list.filter((s) => s.considerations.includes(tag)).length;
+
+    const orderedTags: string[] = [...room.considerationTags];
+    analysis.activeStudents.forEach((s) => {
+      s.considerations.forEach((t) => {
+        if (!orderedTags.includes(t)) orderedTags.push(t);
+      });
+    });
+
+    const rows = orderedTags
+      .map((tag) => {
+        const byClass = analysis.newClasses.map((nc) => countForStudents(nc.students, tag));
+        const unassigned = countForStudents(analysis.unassignedStudents, tag);
+        const total = byClass.reduce((sum, n) => sum + n, 0) + unassigned;
+        return { tag, byClass, unassigned, total };
+      })
+      .filter((row) => row.total > 0);
+
+    const hasUnassigned = analysis.unassignedStudents.length > 0;
+    const hasUnassignedTags = rows.some((r) => r.unassigned > 0);
+    const uniqueTaggedStudents = analysis.activeStudents.filter(
+      (s) => s.considerations.length > 0 || isTransferStudent(s),
+    ).length;
+
+    return {
+      rows,
+      hasUnassignedColumn: hasUnassigned && hasUnassignedTags,
+      uniqueTaggedStudents,
+      orderedTags,
+    };
+  }, [
+    room.considerationTags,
+    analysis.activeStudents,
+    analysis.newClasses,
+    analysis.unassignedStudents,
+  ]);
+
   const assignedCount = analysis.totalActive - analysis.unassignedStudents.length;
   const assignRate =
     analysis.totalActive > 0 ? Math.round((assignedCount / analysis.totalActive) * 100) : 0;
@@ -1195,6 +1236,18 @@ export function GradeDashboardView({
                   const maleList = regularStudents.filter((s) => s.gender === '남');
                   const femaleList = regularStudents.filter((s) => s.gender === '여');
 
+                  const activeClassTags = boardConsiderationSummary.rows
+                    .map((row, idx) => ({
+                      tag: row.tag,
+                      count: row.byClass[analysis.newClasses.indexOf(nc)] ?? 0,
+                      keyIdx: idx,
+                    }))
+                    .filter((item) => item.count > 0);
+
+                  const taggedClassStudentCount = nc.students.filter(
+                    (s) => s.considerations.length > 0 || isTransferStudent(s),
+                  ).length;
+
                   return (
                     <div
                       key={nc.classNumber}
@@ -1392,11 +1445,161 @@ export function GradeDashboardView({
                           </div>
                         )}
                       </div>
+
+                      {activeClassTags.length > 0 && (
+                        <div className="px-3 py-2 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/55">
+                          <div className="flex items-center justify-between gap-1 mb-1.5">
+                            <span className="text-[11px] font-semibold text-[var(--color-text-secondary)]">
+                              배정참고사항
+                            </span>
+                            <span className="text-[11px] font-mono-num text-[var(--color-text-muted)]">
+                              {taggedClassStudentCount}명
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {activeClassTags.map(({ tag, count }) => {
+                              const filterKey = isTransferTag(tag) ? 'transferred' : tag;
+                              const isFilterActive = tagFilter === filterKey;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => setTagFilter(isFilterActive ? 'all' : filterKey)}
+                                  title={`${tag} 학생만 보기 (${count}명)`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors duration-150 cursor-pointer ${
+                                    isFilterActive
+                                      ? 'bg-[#0062CC] text-white'
+                                      : 'bg-[var(--color-surface)] border border-[var(--color-border-subtle)] text-[var(--color-text-primary)] hover:border-[#0062CC]/40'
+                                  }`}
+                                >
+                                  <span>{tag}</span>
+                                  <span
+                                    className={`font-mono-num font-bold ${
+                                      isFilterActive ? 'text-white/90' : 'text-[var(--color-primary)]'
+                                    }`}
+                                  >
+                                    {count}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             </div>
+
+            {/* Active Consideration Tag Counts Summary at Bottom of Board */}
+            {boardConsiderationSummary.rows.length > 0 && (
+              <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-bold text-[var(--color-text-primary)]">
+                      배정참고사항 반별 집계
+                    </h3>
+                    <span className="text-2xs text-[var(--color-text-secondary)]">
+                      입력된 항목만 표시 ({boardConsiderationSummary.rows.length}개 항목 ·{' '}
+                      <span className="font-mono-num">
+                        {boardConsiderationSummary.uniqueTaggedStudents}명
+                      </span>
+                      )
+                    </span>
+                  </div>
+                  {tagFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setTagFilter('all')}
+                      className="text-2xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer"
+                    >
+                      필터 해제
+                    </button>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/35 text-2xs font-semibold text-[var(--color-text-secondary)]">
+                        <th className="py-2 px-3.5 whitespace-nowrap">배정참고사항</th>
+                        {analysis.newClasses.map((nc) => (
+                          <th
+                            key={nc.classNumber}
+                            className="py-2 px-2.5 text-center whitespace-nowrap"
+                          >
+                            {getNewClassLabel(nc.classNumber)}
+                          </th>
+                        ))}
+                        {boardConsiderationSummary.hasUnassignedColumn && (
+                          <th className="py-2 px-2.5 text-center whitespace-nowrap text-[var(--color-warning)]">
+                            미배정
+                          </th>
+                        )}
+                        <th className="py-2 px-3 text-center whitespace-nowrap bg-[var(--color-surface-subtle)]/60">
+                          합계
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--color-border-subtle)]">
+                      {boardConsiderationSummary.rows.map((row) => {
+                        const filterKey = isTransferTag(row.tag) ? 'transferred' : row.tag;
+                        const isRowActive = tagFilter === filterKey;
+                        return (
+                          <tr
+                            key={row.tag}
+                            onClick={() => setTagFilter(isRowActive ? 'all' : filterKey)}
+                            className={`transition-colors duration-150 cursor-pointer ${
+                              isRowActive
+                                ? 'bg-[var(--color-primary-soft)]'
+                                : 'hover:bg-[var(--color-surface-subtle)]/55'
+                            }`}
+                          >
+                            <td className="py-2 px-3.5 font-medium text-[var(--color-text-primary)] whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5">
+                                {row.tag}
+                                {isRowActive && (
+                                  <span className="text-[10px] font-semibold text-[var(--color-primary)]">
+                                    필터중
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+                            {row.byClass.map((count, cIdx) => (
+                              <td
+                                key={analysis.newClasses[cIdx].classNumber}
+                                className={`py-2 px-2.5 text-center font-mono-num whitespace-nowrap ${
+                                  count > 0
+                                    ? 'font-semibold text-[var(--color-text-primary)]'
+                                    : 'text-[var(--color-text-muted)]'
+                                }`}
+                              >
+                                {count}
+                              </td>
+                            ))}
+                            {boardConsiderationSummary.hasUnassignedColumn && (
+                              <td
+                                className={`py-2 px-2.5 text-center font-mono-num whitespace-nowrap ${
+                                  row.unassigned > 0
+                                    ? 'font-semibold text-[var(--color-warning)]'
+                                    : 'text-[var(--color-text-muted)]'
+                                }`}
+                              >
+                                {row.unassigned}
+                              </td>
+                            )}
+                            <td className="py-2 px-3 text-center font-mono-num font-bold text-[var(--color-primary)] bg-[var(--color-surface-subtle)]/40 whitespace-nowrap">
+                              {row.total}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Collapsible Unassigned Students Section (Flattened columns, no nested cards) */}
