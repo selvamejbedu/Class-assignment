@@ -74,6 +74,7 @@ export const DEFAULT_EXPORT_COLUMNS: Record<CustomizableExportForm, ExportColumn
     { id: 'note', header: '비고', chipLabel: '비고', align: 'left', xlWidth: 24, docxWeight: 22 },
     { id: 'considerations', header: '배정참고사항', chipLabel: '배정참고사항', align: 'left', xlWidth: 24, docxWeight: 22 },
     { id: 'separationTargets', header: '분리요청 학생', chipLabel: '분리요청 학생', align: 'left', xlWidth: 18, docxWeight: 14 },
+    { id: 'togetherTargets', header: '함께배정 학생', chipLabel: '함께배정 학생', align: 'left', xlWidth: 18, docxWeight: 14 },
   ],
   form4: [
     { id: 'newNumber', header: '번호', chipLabel: '번호', align: 'center', mono: true, nowrap: true, xlWidth: 6, docxWeight: 4 },
@@ -90,6 +91,7 @@ export const DEFAULT_EXPORT_COLUMNS: Record<CustomizableExportForm, ExportColumn
     { id: 'note', header: '비고', chipLabel: '비고', align: 'left', xlWidth: 22, docxWeight: 13 },
     { id: 'considerations', header: '배정참고사항', chipLabel: '배정참고사항', align: 'left', xlWidth: 20, docxWeight: 12.5 },
     { id: 'separationTargets', header: '분리요청 학생', chipLabel: '분리요청 학생', align: 'left', xlWidth: 15, docxWeight: 10 },
+    { id: 'togetherTargets', header: '함께배정 학생', chipLabel: '함께배정 학생', align: 'left', xlWidth: 15, docxWeight: 10 },
   ],
   roster: [
     { id: 'currentClass', header: '기존반', chipLabel: '기존반', align: 'center', mono: true, nowrap: true, xlWidth: 7.5, docxWeight: 5 },
@@ -107,6 +109,7 @@ export const DEFAULT_EXPORT_COLUMNS: Record<CustomizableExportForm, ExportColumn
     { id: 'note', header: '비고', chipLabel: '비고', align: 'left', xlWidth: 22, docxWeight: 12.5 },
     { id: 'considerations', header: '배정참고사항', chipLabel: '배정참고사항', align: 'left', xlWidth: 20, docxWeight: 12 },
     { id: 'separationTargets', header: '분리요청 학생', chipLabel: '분리요청 학생', align: 'left', xlWidth: 15, docxWeight: 9.5 },
+    { id: 'togetherTargets', header: '함께배정 학생', chipLabel: '함께배정 학생', align: 'left', xlWidth: 15, docxWeight: 9.5 },
   ],
 };
 
@@ -145,6 +148,7 @@ export function getExportCellValue(
   student: StudentRecord,
   rowIndex: number,
   homonymNames?: Set<string>,
+  togetherPartnersByStudentId?: Record<string, StudentRecord[]>,
 ): string | number {
   const f = getStudentRosterFields(student);
   switch (colId) {
@@ -185,6 +189,13 @@ export function getExportCellValue(
       return student.considerations.join(', ') || '-';
     case 'separationTargets':
       return student.separationTargets.join(', ') || '-';
+    case 'togetherTargets': {
+      const partners = togetherPartnersByStudentId?.[student.id];
+      if (partners && partners.length > 0) {
+        return partners.map((p) => `${p.currentClass}-${p.studentNumber} ${p.name}`).join(', ');
+      }
+      return (student.togetherTargets ?? []).join(', ') || '-';
+    }
     default:
       return '-';
   }
@@ -235,6 +246,8 @@ export function getSpecialStudents(analysis: GradeAnalysis): StudentRecord[] {
     (s) =>
       s.considerations.length > 0 ||
       s.separationTargets.length > 0 ||
+      (s.togetherTargets?.length ?? 0) > 0 ||
+      (analysis.togetherPartnersByStudentId[s.id]?.length ?? 0) > 0 ||
       analysis.homonymNames.has(s.name.trim()) ||
       isTransferStudent(s) ||
       s.isOutOfQuota,
@@ -641,7 +654,7 @@ function buildForm2Sheet(
   } else {
     specialStudents.forEach((s, idx) => {
       const values = cols.map((col) =>
-        getExportCellValue(col.id, s, idx, analysis.homonymNames),
+        getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId),
       );
       const row = ws.getRow(rowIdx);
       row.height = estimateRowHeight(values, colWidths, 21);
@@ -1023,7 +1036,7 @@ function buildForm4Sheet(
     } else {
       nc.students.forEach((s, idx) => {
         const values = cols.map((col) =>
-          getExportCellValue(col.id, s, idx, analysis.homonymNames),
+          getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId),
         );
         const row = ws.getRow(rowIdx);
         row.height = estimateRowHeight(values, colWidths, 20);
@@ -1114,7 +1127,7 @@ function buildRosterSheet(
   } else {
     list.forEach((s, idx) => {
       const values = cols.map((col) =>
-        getExportCellValue(col.id, s, idx, analysis.homonymNames),
+        getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId),
       );
       const row = ws.getRow(rowIdx);
       row.height = estimateRowHeight(values, colWidths, 20);
@@ -1678,7 +1691,7 @@ function buildDocxForm2Body(
         new TableRow({
           cantSplit: true,
           children: cols.map((col, i) =>
-            makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames), {
+            makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId), {
               width: colWidths[i],
               bold: Boolean(col.bold),
               size: compact ? 15 : 17,
@@ -2096,7 +2109,7 @@ function buildDocxForm4Body(
           new TableRow({
             cantSplit: true,
             children: cols.map((col, i) =>
-              makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames), {
+              makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId), {
                 width: colWidths[i],
                 bold: Boolean(col.bold),
                 size: fontSize,
@@ -2180,7 +2193,7 @@ function buildDocxRosterBody(
         new TableRow({
           cantSplit: true,
           children: cols.map((col, i) =>
-            makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames), {
+            makeDocxCell(getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId), {
               width: colWidths[i],
               bold: Boolean(col.bold),
               size: fontSize,

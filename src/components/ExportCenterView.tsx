@@ -786,7 +786,7 @@ export function ExportCenterView({
                             isSelected ? '!bg-blue-50/60 print:!bg-transparent' : ''
                           }`}
                         >
-                          {getExportCellValue(col.id, s, idx, analysis.homonymNames)}
+                          {getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId)}
                         </td>
                       );
                     })}
@@ -1056,7 +1056,7 @@ export function ExportCenterView({
                                     isSelected ? '!bg-blue-50/60 print:!bg-transparent' : ''
                                   }`}
                                 >
-                                  {getExportCellValue(col.id, s, idx, analysis.homonymNames)}
+                                  {getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId)}
                                 </td>
                               );
                             })}
@@ -1128,7 +1128,7 @@ export function ExportCenterView({
                             isSelected ? '!bg-blue-50/60 print:!bg-transparent' : ''
                           }`}
                         >
-                          {getExportCellValue(col.id, s, idx, analysis.homonymNames)}
+                          {getExportCellValue(col.id, s, idx, analysis.homonymNames, analysis.togetherPartnersByStudentId)}
                         </td>
                       );
                     })}

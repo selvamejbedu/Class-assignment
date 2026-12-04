@@ -243,6 +243,12 @@ export function GradeDashboardView({
   } | null>(null);
   const [dragOverClass, setDragOverClass] = useState<number | null>(null);
 
+  const draggingGroupIds = useMemo(() => {
+    if (!draggingStudent) return new Set<string>();
+    const partners = analysis.togetherPartnersByStudentId[draggingStudent.studentId] ?? [];
+    return new Set([draggingStudent.studentId, ...partners.map((p) => p.id)]);
+  }, [draggingStudent, analysis.togetherPartnersByStudentId]);
+
   useEffect(() => {
     if (!isFullscreen) return;
     const prevOverflow = document.body.style.overflow;
@@ -285,7 +291,14 @@ export function GradeDashboardView({
     const map = new Map<string, { labels: string[]; severity: 'error' | 'warning' }>();
     analysis.conflicts.forEach((c) => {
       if (c.type === 'quota') return;
-      const label = c.type === 'homonym' ? '동명이인' : c.type === 'twin' ? '쌍둥이' : '분리충돌';
+      const label =
+        c.type === 'homonym'
+          ? '동명이인'
+          : c.type === 'twin'
+            ? '쌍둥이'
+            : c.type === 'together'
+              ? '함께분리'
+              : '분리충돌';
       c.studentIds.forEach((id) => {
         const entry = map.get(id) || { labels: [], severity: c.severity };
         if (!entry.labels.includes(label)) entry.labels.push(label);
@@ -358,26 +371,64 @@ export function GradeDashboardView({
   ) => {
     const sourceSheet = sheets.find((sh) => sh.classNumber === originClass);
     if (!sourceSheet) return;
-    const student = sourceSheet.students.find((s) => s.id === studentId);
-    if (!student || student.assignedClass === targetNewClass) return;
+    const primaryStudent = sourceSheet.students.find((s) => s.id === studentId);
+    if (!primaryStudent || primaryStudent.assignedClass === targetNewClass) return;
 
-    const updatedSheet: ClassSheet = {
-      ...sourceSheet,
-      students: sourceSheet.students.map((s) =>
-        s.id === studentId ? { ...s, assignedClass: targetNewClass } : s,
-      ),
-    };
+    const partners = analysis.togetherPartnersByStudentId[studentId] ?? [];
+    const groupIds = new Set<string>([studentId, ...partners.map((p) => p.id)]);
+
+    const modifiedSheets: ClassSheet[] = [];
+    const movedStudents: StudentRecord[] = [];
+
+    for (const sh of sheets) {
+      let changed = false;
+      const nextStudents = sh.students.map((s) => {
+        if (groupIds.has(s.id) && s.assignedClass !== targetNewClass) {
+          changed = true;
+          movedStudents.push({ ...s, currentClass: sh.classNumber });
+          return { ...s, assignedClass: targetNewClass };
+        }
+        return s;
+      });
+      if (changed) {
+        modifiedSheets.push({ ...sh, students: nextStudents });
+      }
+    }
+
+    if (modifiedSheets.length === 0) return;
 
     try {
-      await saveClassSheet(room.roomId, updatedSheet, user);
-      onNotify(
-        `${originClass}반 ${student.name} → ${getNewClassLabel(targetNewClass)} 이동`,
-      );
+      if (modifiedSheets.length === 1) {
+        await saveClassSheet(room.roomId, modifiedSheets[0], user);
+      } else {
+        await batchSaveAllClassSheets(room.roomId, modifiedSheets, user);
+      }
+
+      if (movedStudents.length > 1) {
+        const summary = movedStudents
+          .map((s) => `${s.currentClass}-${s.studentNumber} ${s.name}`)
+          .join(', ');
+        onNotify(
+          `${summary} → ${getNewClassLabel(targetNewClass)} 함께 이동 (${movedStudents.length}명)`,
+        );
+      } else {
+        onNotify(
+          `${originClass}반 ${primaryStudent.name} → ${getNewClassLabel(targetNewClass)} 이동`,
+        );
+      }
     } catch (err) {
       onNotify(
         err instanceof Error ? `반 이동 실패: ${err.message}` : '반 이동 저장에 실패했습니다.',
       );
     }
+  };
+
+  const getTogetherLabelsForStudent = (student: StudentRecord): string[] => {
+    const partners = analysis.togetherPartnersByStudentId[student.id] ?? [];
+    if (partners.length > 0) {
+      return partners.map((p) => `${p.currentClass}-${p.studentNumber} ${p.name}`);
+    }
+    return student.togetherTargets ?? [];
   };
 
   const matchesFilter = (s: StudentRecord) => {
@@ -386,11 +437,15 @@ export function GradeDashboardView({
     }
     const q = searchQuery.trim().toLowerCase();
     const isTransfer = isTransferStudent(s);
+    const togetherLabels = getTogetherLabelsForStudent(s);
+    const hasTogether = togetherLabels.length > 0;
     const matchText =
       !q ||
       s.name.toLowerCase().includes(q) ||
       s.note.toLowerCase().includes(q) ||
       s.considerations.some((t) => t.toLowerCase().includes(q)) ||
+      togetherLabels.some((t) => t.toLowerCase().includes(q)) ||
+      (hasTogether && '함께배정'.includes(q)) ||
       (isTransfer && '전출예정'.includes(q)) ||
       `${s.currentClass}반`.includes(q) ||
       getNewClassLabel(s.assignedClass).toLowerCase().includes(q);
@@ -403,7 +458,9 @@ export function GradeDashboardView({
             ? analysis.homonymNames.has(s.name.trim())
             : tagFilter === 'conflict'
               ? conflictStudentMap.has(s.id)
-              : s.considerations.includes(tagFilter);
+              : tagFilter === 'together'
+                ? hasTogether
+                : s.considerations.includes(tagFilter);
     return matchText && matchTag;
   };
 
@@ -426,6 +483,7 @@ export function GradeDashboardView({
     room.classCount,
     teacherByClass,
     analysis.unassignedStudents,
+    analysis.togetherPartnersByStudentId,
     originClassFilter,
     searchQuery,
     tagFilter,
@@ -446,6 +504,8 @@ export function GradeDashboardView({
     const otherConsiderations = student.considerations.filter((tag) => !isTransferTag(tag));
     const hasOtherConsiderations = otherConsiderations.length > 0;
     const hasSeparation = student.separationTargets.length > 0;
+    const togetherLabels = getTogetherLabelsForStudent(student);
+    const hasTogether = togetherLabels.length > 0;
 
     const conflictTextClass =
       conflict?.severity === 'warning'
@@ -453,10 +513,15 @@ export function GradeDashboardView({
         : 'font-semibold text-red-600 dark:text-red-400';
 
     if (compactOnlyAlerts) {
-      if (!hasConflict && !isTransfer) return null;
+      if (!hasConflict && !isTransfer && !hasTogether) return null;
       return (
         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-2xs leading-snug">
           {conflict && <span className={conflictTextClass}>[{conflict.labels.join('/')}]</span>}
+          {hasTogether && (
+            <span className="font-medium text-teal-700 dark:text-teal-300">
+              함께:{togetherLabels.join(',')}
+            </span>
+          )}
           {isTransfer && (
             <span className="font-medium text-amber-700 dark:text-amber-300">전출예정</span>
           )}
@@ -469,7 +534,8 @@ export function GradeDashboardView({
       !isTransfer &&
       !isHomonym &&
       !hasOtherConsiderations &&
-      !hasSeparation
+      !hasSeparation &&
+      !hasTogether
     ) {
       return null;
     }
@@ -484,6 +550,11 @@ export function GradeDashboardView({
           <span className="font-medium text-amber-700 dark:text-amber-400">동명이인</span>
         )}
         {hasOtherConsiderations && <span>{otherConsiderations.join(' · ')}</span>}
+        {hasTogether && (
+          <span className="font-medium text-teal-700 dark:text-teal-300">
+            함께:{togetherLabels.join(', ')}
+          </span>
+        )}
         {hasSeparation && (
           <span className="text-[#424245] dark:text-[#D1D1D6]">
             분리:{student.separationTargets.join(',')}
@@ -499,6 +570,10 @@ export function GradeDashboardView({
     const subInfo = renderStudentSubInfo(student, !showDetails);
     const newNum = newNumberByStudentId.get(student.id);
     const isTransfer = isTransferStudent(student);
+    const isLinkedDragHighlight =
+      Boolean(draggingStudent) &&
+      draggingStudent?.studentId !== student.id &&
+      draggingGroupIds.has(student.id);
 
     return (
       <div
@@ -525,13 +600,15 @@ export function GradeDashboardView({
           setDragOverClass(null);
         }}
         className={`group px-3 py-1.5 transition-colors duration-150 cursor-grab active:cursor-grabbing select-none ${
-          conflict?.severity === 'error'
-            ? 'bg-red-500/[0.06] dark:bg-red-500/[0.12]'
-            : conflict?.severity === 'warning'
-              ? 'bg-amber-500/[0.08] dark:bg-amber-500/[0.14]'
-              : isTransfer
-                ? 'bg-amber-500/[0.05] dark:bg-amber-500/[0.1] hover:bg-amber-500/[0.09]'
-                : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.04]'
+          isLinkedDragHighlight
+            ? 'bg-teal-500/15 ring-1 ring-inset ring-teal-500/60'
+            : conflict?.severity === 'error'
+              ? 'bg-red-500/[0.06] dark:bg-red-500/[0.12]'
+              : conflict?.severity === 'warning'
+                ? 'bg-amber-500/[0.08] dark:bg-amber-500/[0.14]'
+                : isTransfer
+                  ? 'bg-amber-500/[0.05] dark:bg-amber-500/[0.1] hover:bg-amber-500/[0.09]'
+                  : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.04]'
         }`}
       >
         <div className="flex items-center justify-between gap-2">
@@ -603,6 +680,12 @@ export function GradeDashboardView({
     const isHomonym = analysis.homonymNames.has(student.name.trim());
     const newNum = showNewNum ? newNumberByStudentId.get(student.id) : undefined;
     const otherTags = student.considerations.filter((t) => !isTransferTag(t));
+    const togetherLabels = getTogetherLabelsForStudent(student);
+    const hasTogether = togetherLabels.length > 0;
+    const isLinkedDragHighlight =
+      Boolean(draggingStudent) &&
+      draggingStudent?.studentId !== student.id &&
+      draggingGroupIds.has(student.id);
 
     const tooltipParts = [
       `기존 ${student.currentClass}반 ${student.studentNumber}번 ${student.name} (${student.gender})`,
@@ -610,6 +693,7 @@ export function GradeDashboardView({
       isTransfer ? '전출예정(맨 뒷번호)' : '',
       conflict ? `주의/충돌: ${conflict.labels.join(', ')}` : '',
       otherTags.length > 0 ? `참고: ${otherTags.join(', ')}` : '',
+      hasTogether ? `함께배정: ${togetherLabels.join(', ')} (이동 시 동반 이동)` : '',
       student.separationTargets.length > 0 ? `분리: ${student.separationTargets.join(', ')}` : '',
       student.note ? `비고: ${student.note}` : '',
       student.assignedClass > 0 ? '더블클릭 시 미배정으로 이동' : '',
@@ -627,6 +711,8 @@ export function GradeDashboardView({
       </span>
     ) : isTransfer ? (
       <span className="truncate font-semibold text-amber-700 dark:text-amber-300">전출</span>
+    ) : hasTogether ? (
+      <span className="truncate font-semibold text-teal-700 dark:text-teal-300">함께</span>
     ) : isHomonym ? (
       <span className="truncate font-medium text-amber-700 dark:text-amber-400">동명</span>
     ) : showDetails && otherTags.length > 0 ? (
@@ -657,13 +743,15 @@ export function GradeDashboardView({
           setDragOverClass(null);
         }}
         className={`group text-left rounded-lg border px-2 py-1.5 transition-colors duration-150 cursor-grab active:cursor-grabbing select-none ${
-          conflict?.severity === 'error'
-            ? 'bg-red-500/[0.08] dark:bg-red-500/[0.15] border-red-400/60 hover:border-red-500'
-            : conflict?.severity === 'warning'
-              ? 'bg-amber-500/[0.09] dark:bg-amber-500/[0.16] border-amber-400/60 hover:border-amber-500'
-              : isTransfer
-                ? 'bg-amber-50 dark:bg-amber-500/[0.14] border-amber-400/50 hover:border-amber-500'
-                : 'bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)] hover:border-[var(--color-border)]'
+          isLinkedDragHighlight
+            ? 'bg-teal-500/15 border-teal-500 ring-1 ring-teal-500/60'
+            : conflict?.severity === 'error'
+              ? 'bg-red-500/[0.08] dark:bg-red-500/[0.15] border-red-400/60 hover:border-red-500'
+              : conflict?.severity === 'warning'
+                ? 'bg-amber-500/[0.09] dark:bg-amber-500/[0.16] border-amber-400/60 hover:border-amber-500'
+                : isTransfer
+                  ? 'bg-amber-50 dark:bg-amber-500/[0.14] border-amber-400/50 hover:border-amber-500'
+                  : 'bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)] hover:border-[var(--color-border)]'
         }`}
       >
         <div className="flex items-center justify-between gap-1 min-w-0">
@@ -999,6 +1087,7 @@ export function GradeDashboardView({
             className="h-8 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
           >
             <option value="all">조건: 전체</option>
+            <option value="together">함께배정</option>
             <option value="transferred">전출예정</option>
             <option value="homonym">동명이인</option>
             <option value="conflict">배정 충돌</option>
@@ -1791,6 +1880,7 @@ export function GradeDashboardView({
                 className="h-7 px-2 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border)] text-2xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
               >
                 <option value="all">조건: 전체</option>
+                <option value="together">함께배정</option>
                 <option value="transferred">전출예정</option>
                 <option value="homonym">동명이인</option>
                 <option value="conflict">배정 충돌</option>

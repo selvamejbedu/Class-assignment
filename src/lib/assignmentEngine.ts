@@ -108,7 +108,7 @@ function isHeaderRow(cells: string[]): boolean {
 /**
  * Maps pasted spreadsheet rows into StudentRecord objects.
  * Primary supported layout (전주신동초 학급명부 표준 순서):
- * [번호, 학생명, 주소(아파트), 번지(동/호), 동거학생, 보호자1, 전화번호, 보호자2, 전화번호, 비고, 배정참고사항, 분리요청 학생]
+ * [번호, 학생명, 주소(아파트), 번지(동/호), 동거학생, 보호자1, 전화번호, 보호자2, 전화번호, 비고, 배정참고사항, 분리요청 학생, 함께배정 학생]
  * Also supports legacy layouts with 성별 column.
  */
 export function parsePastedStudents(
@@ -150,7 +150,7 @@ export function parsePastedStudents(
   };
 
   const colNum = findCol(['번호', '연번'], ['전화']);
-  const colName = findCol(['학생명', '성명', '이름'], ['동거', '분리', '담임', '보호자']);
+  const colName = findCol(['학생명', '성명', '이름'], ['동거', '분리', '담임', '보호자', '함께', '합반']);
   const colGender = findCol(['성별', '남/여']);
   const colAddressApt = findCol(['주소(아파트)', '아파트', '집주소', '주소'], ['번지', '동/호', '상세']);
   const colAddressDetail = findCol(['번지', '동/호', '동호', '상세주소']);
@@ -165,8 +165,9 @@ export function parsePastedStudents(
   const colGuardian2Phone = phoneCols[1] ?? -1;
 
   const colNote = findCol(['비고', '메모', '특이사항']);
-  const colTags = findCol(['배정참고', '참고사항', '참고', '배정', '특기', '유형']);
+  const colTags = findCol(['배정참고', '참고사항', '참고', '배정', '특기', '유형'], ['함께', '분리']);
   const colSep = findCol(['분리요청', '분리', '교우']);
+  const colTogether = findCol(['함께배정', '합반요청', '합반', '동반배정', '함께']);
 
   const students: StudentRecord[] = [];
   const now = Date.now();
@@ -184,6 +185,7 @@ export function parsePastedStudents(
     let guardian2Phone = '';
     let rawTags = '';
     let rawSep = '';
+    let rawTogether = '';
     let note = '';
 
     if (header && colName >= 0) {
@@ -202,6 +204,7 @@ export function parsePastedStudents(
       if (colNote >= 0) note = cols[colNote] || '';
       if (colTags >= 0) rawTags = cols[colTags] || '';
       if (colSep >= 0) rawSep = cols[colSep] || '';
+      if (colTogether >= 0) rawTogether = cols[colTogether] || '';
     } else {
       const c0 = cols[0] || '';
       const c1 = cols[1] || '';
@@ -222,6 +225,7 @@ export function parsePastedStudents(
           note = cols[9] || '';
           rawTags = cols[10] || '';
           rawSep = cols[11] || '';
+          rawTogether = cols[12] || '';
         } else if (/^\d+(반|-\d+)?$/.test(c1) && c2) {
           // Legacy: [번호, 반, 성명, 성별, ...]
           name = c2;
@@ -275,6 +279,7 @@ export function parsePastedStudents(
           note = cols[8] || '';
           rawTags = cols[9] || '';
           rawSep = cols[10] || '';
+          rawTogether = cols[11] || '';
         }
       }
     }
@@ -309,6 +314,11 @@ export function parsePastedStudents(
       .map((s) => cleanCellText(s))
       .filter(Boolean);
 
+    const togetherTargets = rawTogether
+      .split(/[,/·]/)
+      .map((s) => cleanCellText(s))
+      .filter(Boolean);
+
     const considerations = Array.from(matchedTags);
     const isTransferredOut =
       considerations.some(isTransferTag) || hasTransferNote(cleanNote);
@@ -337,6 +347,7 @@ export function parsePastedStudents(
       guardian2Phone: cleanG2Phone,
       considerations,
       separationTargets,
+      togetherTargets,
       parentPhone: cleanG1Phone || cleanG2Phone,
       address: [cleanApt, cleanDetail].filter(Boolean).join(' '),
       note: cleanNote,
@@ -462,6 +473,12 @@ export function analyzeGrade(
     }
   });
 
+  // Resolve bidirectional connected components for 함께배정 students
+  const { togetherPartnersByStudentId, components: togetherComponents } = buildTogetherComponents(
+    activeStudents,
+    homonymNames,
+  );
+
   // Build New Class stats (전출예정 students always placed at the very last numbers)
   const newClasses: NewClassStats[] = [];
   for (let nc = 1; nc <= nextClassCount; nc++) {
@@ -548,6 +565,43 @@ export function analyzeGrade(
 
   // Conflict Detection
   const conflicts: ConflictAlert[] = [];
+
+  // 0. Together-assignment split / partial unassignment conflicts
+  for (const comp of togetherComponents) {
+    if (comp.length < 2) continue;
+    const assignedMembers = comp.filter(
+      (m) => m.assignedClass >= 1 && m.assignedClass <= nextClassCount,
+    );
+    if (assignedMembers.length === 0) continue;
+
+    const distinctClasses = new Set(assignedMembers.map((m) => m.assignedClass));
+    if (distinctClasses.size > 1 || assignedMembers.length < comp.length) {
+      const compKey = comp
+        .map((m) => m.id)
+        .sort()
+        .join('_');
+      const isSplit = distinctClasses.size > 1;
+      const detail = comp
+        .map((m) => {
+          const clsText =
+            m.assignedClass >= 1 && m.assignedClass <= nextClassCount
+              ? getNewClassLabel(m.assignedClass)
+              : '미배정';
+          return `${m.currentClass}반 ${m.name}(${clsText})`;
+        })
+        .join(' · ');
+
+      conflicts.push({
+        id: `together_${compKey}`,
+        type: 'together',
+        severity: 'error',
+        assignedClass: assignedMembers[0].assignedClass,
+        title: isSplit ? '함께배정 학생 반 분리됨' : '함께배정 학생 일부 미배정',
+        detail,
+        studentIds: comp.map((m) => m.id),
+      });
+    }
+  }
 
   for (const nc of newClasses) {
     const newClassName = getNewClassLabel(nc.classNumber);
@@ -638,6 +692,11 @@ export function analyzeGrade(
         const b = twinStudents[j];
         const pairKey = [a.id, b.id].sort().join('_');
         if (seenPairs.has(pairKey)) continue;
+        // Skip warning when explicitly configured to be assigned together
+        const isIntentionalTogether = (togetherPartnersByStudentId[a.id] ?? []).some(
+          (p) => p.id === b.id,
+        );
+        if (isIntentionalTogether) continue;
         const sameSurname = a.name.trim().charAt(0) !== '' && a.name.trim().charAt(0) === b.name.trim().charAt(0);
         const mentionsEachOther =
           (a.cohabitingStudent && a.cohabitingStudent.includes(b.name.trim())) ||
@@ -669,6 +728,7 @@ export function analyzeGrade(
     totalOutOfQuota: activeStudents.filter((s) => s.isOutOfQuota).length,
     homonymNames,
     homonymGroups,
+    togetherPartnersByStudentId,
     newClasses,
     crossTab,
     conflicts,
@@ -677,7 +737,114 @@ export function analyzeGrade(
 }
 
 /**
- * Matches separation targets even when homonyms exist across classes.
+ * Finds the best matching candidate student for a separation or together target string,
+ * using class hints from note / cohabitingStudent if homonyms exist.
+ */
+function findMatchedTargetStudent(
+  source: StudentRecord,
+  rawTarget: string,
+  candidates: StudentRecord[],
+  homonymNames: Set<string>,
+): StudentRecord | undefined {
+  const trimmedTarget = rawTarget.trim();
+  if (!trimmedTarget) return undefined;
+
+  const isPlainName =
+    !/^(\d+)-(\d+)\s+/.test(trimmedTarget) && !/^(\d+)반/.test(trimmedTarget);
+  const contextText = `${source.note || ''} ${source.cohabitingStudent || ''}`;
+  const classHintMatch = isPlainName
+    ? contextText.match(
+        new RegExp(
+          `(\\d+)반\\s*(?:\\d+번\\s*)?${trimmedTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+        ),
+      )
+    : null;
+  const hintedClass = classHintMatch ? Number(classHintMatch[1]) : null;
+
+  return candidates.find((other) => {
+    if (other.id === source.id) return false;
+    if (!matchesSeparationTarget(other, trimmedTarget)) return false;
+    if (hintedClass !== null && homonymNames.has(trimmedTarget)) {
+      return other.currentClass === hintedClass;
+    }
+    return true;
+  });
+}
+
+/**
+ * Builds bidirectional connected components for 함께배정 (togetherTargets) students.
+ */
+function buildTogetherComponents(
+  students: StudentRecord[],
+  homonymNames: Set<string>,
+): {
+  togetherPartnersByStudentId: Record<string, StudentRecord[]>;
+  components: StudentRecord[][];
+} {
+  const byId = new Map<string, StudentRecord>();
+  const adjacency = new Map<string, Set<string>>();
+
+  for (const s of students) {
+    byId.set(s.id, s);
+    adjacency.set(s.id, new Set<string>());
+  }
+
+  for (const s of students) {
+    const targets = s.togetherTargets ?? [];
+    for (const rawTarget of targets) {
+      const match = findMatchedTargetStudent(s, rawTarget, students, homonymNames);
+      if (match) {
+        adjacency.get(s.id)?.add(match.id);
+        adjacency.get(match.id)?.add(s.id);
+      }
+    }
+  }
+
+  const visited = new Set<string>();
+  const components: StudentRecord[][] = [];
+  const togetherPartnersByStudentId: Record<string, StudentRecord[]> = {};
+
+  for (const s of students) {
+    if (visited.has(s.id)) continue;
+    const queue: string[] = [s.id];
+    const compIds: string[] = [];
+    visited.add(s.id);
+
+    while (queue.length > 0) {
+      const currId = queue.shift()!;
+      compIds.push(currId);
+      const neighbors = adjacency.get(currId);
+      if (!neighbors) continue;
+      for (const nxt of neighbors) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+
+    const compStudents = compIds
+      .map((id) => byId.get(id)!)
+      .sort(
+        (a, b) =>
+          a.currentClass - b.currentClass ||
+          a.studentNumber - b.studentNumber ||
+          a.name.localeCompare(b.name, 'ko'),
+      );
+    components.push(compStudents);
+
+    if (compStudents.length > 1) {
+      for (const member of compStudents) {
+        togetherPartnersByStudentId[member.id] = compStudents.filter((o) => o.id !== member.id);
+      }
+    }
+  }
+
+  return { togetherPartnersByStudentId, components };
+}
+
+/**
+ * Matches separation / together targets even when homonyms exist across classes.
  * Accepts: "1-1 김서준", "1반 1번 김서준", "1반 김서준", or plain "김서준".
  */
 export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: string): boolean {
@@ -716,7 +883,8 @@ export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: str
  * 2. Male/Female ratio per class
  * 3. Zero same-class homonyms
  * 4. Zero same-class separation/twin targets
- * 5. Even distribution of consideration tags (특수학급, 다문화, 기초학습부진, 생활지도 등) & original classes
+ * 5. Always assigns connected 함께배정 groups into the same class
+ * 6. Even distribution of consideration tags (특수학급, 다문화, 기초학습부진, 생활지도 등) & original classes
  */
 export function autoAssignClasses(
   sheets: ClassSheet[],
@@ -731,7 +899,8 @@ export function autoAssignClasses(
     })),
   }));
 
-  const activeRefs: { sheetIdx: number; studentIdx: number; student: StudentRecord }[] = [];
+  type StudentRef = { sheetIdx: number; studentIdx: number; student: StudentRecord };
+  const activeRefs: StudentRef[] = [];
   cloned.forEach((sheet, sheetIdx) => {
     sheet.students.forEach((student, studentIdx) => {
       activeRefs.push({ sheetIdx, studentIdx, student });
@@ -740,16 +909,31 @@ export function autoAssignClasses(
 
   // Count homonyms
   const nameCounts: Record<string, number> = {};
+  const homonymNames = new Set<string>();
   activeRefs.forEach(({ student }) => {
-    nameCounts[student.name.trim()] = (nameCounts[student.name.trim()] || 0) + 1;
+    const clean = student.name.trim();
+    nameCounts[clean] = (nameCounts[clean] || 0) + 1;
+    if (nameCounts[clean] > 1) homonymNames.add(clean);
   });
 
-  // Sort high-constraint students first for optimal greedy placement
+  // Group linked 함께배정 students into atomic placement units
+  const refById = new Map<string, StudentRef>();
+  activeRefs.forEach((ref) => refById.set(ref.student.id, ref));
+  const { components } = buildTogetherComponents(
+    activeRefs.map((r) => r.student),
+    homonymNames,
+  );
+  const units: StudentRef[][] = components.map((comp) =>
+    comp.map((s) => refById.get(s.id)!).filter(Boolean),
+  );
+
+  // Sort high-constraint units first for optimal greedy placement
   const priorityScore = (s: StudentRecord) => {
     let score = 0;
     if (s.considerations.includes('특수학급')) score += 100;
     if (s.considerations.includes('쌍둥이')) score += 80;
     if (s.separationTargets.length > 0) score += 70 + s.separationTargets.length * 10;
+    if ((s.togetherTargets?.length ?? 0) > 0) score += 75;
     if ((nameCounts[s.name.trim()] || 0) > 1) score += 60;
     if (s.considerations.includes('폭력성') || s.considerations.includes('생활지도')) score += 45;
     if (s.considerations.includes('학부모')) score += 35;
@@ -758,83 +942,95 @@ export function autoAssignClasses(
     return score;
   };
 
-  activeRefs.sort((a, b) => {
-    const diff = priorityScore(b.student) - priorityScore(a.student);
+  const unitPriority = (unit: StudentRef[]) => {
+    const maxP = Math.max(...unit.map((r) => priorityScore(r.student)));
+    return maxP + (unit.length > 1 ? 90 + unit.length * 15 : 0);
+  };
+
+  units.sort((a, b) => {
+    const diff = unitPriority(b) - unitPriority(a);
     if (diff !== 0) return diff;
-    return a.student.name.localeCompare(b.student.name, 'ko');
+    return a[0].student.name.localeCompare(b[0].student.name, 'ko');
   });
 
   const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
 
-  for (let refIdx = 0; refIdx < activeRefs.length; refIdx++) {
-    const ref = activeRefs[refIdx];
-    const s = ref.student;
-    let bestClassIdx = refIdx % nextClassCount;
+  for (let unitIdx = 0; unitIdx < units.length; unitIdx++) {
+    const unit = units[unitIdx];
+    const unitIds = new Set(unit.map((r) => r.student.id));
+    let bestClassIdx = unitIdx % nextClassCount;
     let bestCost = Number.POSITIVE_INFINITY;
 
     for (let step = 0; step < nextClassCount; step++) {
-      // Rotate tie-breaking start class so equal-cost students distribute evenly
-      const c = (step + refIdx) % nextClassCount;
-      const members = buckets[c];
-      const quotaMembers = members.filter((m) => !m.isOutOfQuota).length;
+      // Rotate tie-breaking start class so equal-cost units distribute evenly
+      const c = (step + unitIdx) % nextClassCount;
+      const simMembers = [...buckets[c]];
       let cost = 0;
 
-      // Hard penalties
-      if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
-        cost += 50000;
-      }
-      // Homonym conflict
-      if (members.some((m) => m.name.trim() === s.name.trim())) {
-        cost += 20000;
-      }
-      // Separation / twin conflict (bidirectional check with homonym disambiguation)
-      const hasSepConflict = members.some(
-        (m) =>
-          s.separationTargets.some((t) => matchesSeparationTarget(m, t)) ||
-          m.separationTargets.some((t) => matchesSeparationTarget(s, t)),
-      );
-      if (hasSepConflict) {
-        cost += 30000;
-      }
+      for (const ref of unit) {
+        const s = ref.student;
+        const quotaMembers = simMembers.filter((m) => !m.isOutOfQuota).length;
 
-      // Implicit twin separation (tagged 쌍둥이 with matching surname or cohabiting reference)
-      if (s.considerations.includes('쌍둥이')) {
-        const hasLikelyTwin = members.some(
-          (m) =>
-            m.considerations.includes('쌍둥이') &&
-            ((m.name.trim().charAt(0) !== '' && m.name.trim().charAt(0) === s.name.trim().charAt(0)) ||
-              (s.cohabitingStudent && s.cohabitingStudent.includes(m.name.trim())) ||
-              (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
-        );
-        if (hasLikelyTwin) {
-          cost += 12000;
+        // Hard penalties
+        if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
+          cost += 50000;
         }
-      }
+        // Homonym conflict
+        if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
+          cost += 20000;
+        }
+        // Separation / twin conflict (bidirectional check)
+        const hasSepConflict = simMembers.some(
+          (m) =>
+            s.separationTargets.some((t) => matchesSeparationTarget(m, t)) ||
+            m.separationTargets.some((t) => matchesSeparationTarget(s, t)),
+        );
+        if (hasSepConflict) {
+          cost += 30000;
+        }
 
-      // Soft balance terms (use quota count for in-quota headcount fairness)
-      cost += (s.isOutOfQuota ? members.length : quotaMembers) * 120;
-      if (s.isOutOfQuota) {
-        const outOfQuotaCount = members.filter((m) => m.isOutOfQuota).length;
-        cost += outOfQuotaCount * 220;
-      }
+        // Implicit twin separation (skip members of the same together unit)
+        if (s.considerations.includes('쌍둥이')) {
+          const hasLikelyTwin = simMembers.some(
+            (m) =>
+              !unitIds.has(m.id) &&
+              m.considerations.includes('쌍둥이') &&
+              ((m.name.trim().charAt(0) !== '' && m.name.trim().charAt(0) === s.name.trim().charAt(0)) ||
+                (s.cohabitingStudent && s.cohabitingStudent.includes(m.name.trim())) ||
+                (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
+          );
+          if (hasLikelyTwin) {
+            cost += 12000;
+          }
+        }
 
-      const sameGenderCount = members.filter((m) => m.gender === s.gender).length;
-      cost += sameGenderCount * 95;
+        // Soft balance terms (use quota count for in-quota headcount fairness)
+        cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 120;
+        if (s.isOutOfQuota) {
+          const outOfQuotaCount = simMembers.filter((m) => m.isOutOfQuota).length;
+          cost += outOfQuotaCount * 220;
+        }
 
-      const sameOriginCount = members.filter((m) => m.currentClass === s.currentClass).length;
-      cost += sameOriginCount * 18;
+        const sameGenderCount = simMembers.filter((m) => m.gender === s.gender).length;
+        cost += sameGenderCount * 95;
 
-      // Distribute 전출예정 students evenly across new classes so actual transfers keep classes balanced
-      if (isTransferStudent(s)) {
-        const sameTransferCount = members.filter((m) => isTransferStudent(m)).length;
-        cost += sameTransferCount * 240;
-      }
+        const sameOriginCount = simMembers.filter((m) => m.currentClass === s.currentClass).length;
+        cost += sameOriginCount * 18;
 
-      // Distribute consideration tags evenly
-      for (const tag of s.considerations) {
-        const sameTagCount = members.filter((m) => m.considerations.includes(tag)).length;
-        const weight = tag === '특수학급' ? 500 : tag === '폭력성' || tag === '생활지도' ? 220 : 85;
-        cost += sameTagCount * weight;
+        // Distribute 전출예정 students evenly across new classes so actual transfers keep classes balanced
+        if (isTransferStudent(s)) {
+          const sameTransferCount = simMembers.filter((m) => isTransferStudent(m)).length;
+          cost += sameTransferCount * 240;
+        }
+
+        // Distribute consideration tags evenly
+        for (const tag of s.considerations) {
+          const sameTagCount = simMembers.filter((m) => m.considerations.includes(tag)).length;
+          const weight = tag === '특수학급' ? 500 : tag === '폭력성' || tag === '생활지도' ? 220 : 85;
+          cost += sameTagCount * weight;
+        }
+
+        simMembers.push(s);
       }
 
       if (cost < bestCost) {
@@ -843,8 +1039,10 @@ export function autoAssignClasses(
       }
     }
 
-    s.assignedClass = bestClassIdx + 1;
-    buckets[bestClassIdx].push(s);
+    for (const ref of unit) {
+      ref.student.assignedClass = bestClassIdx + 1;
+      buckets[bestClassIdx].push(ref.student);
+    }
   }
 
   return cloned;
@@ -905,6 +1103,7 @@ export function generateSampleGradeSheets(
       // Create realistic homonyms & twins for testing the engine
       const considerations: string[] = [];
       const separationTargets: string[] = [];
+      const togetherTargets: string[] = [];
       let note = '';
       let cohabitingStudent = '';
       let isTransferredOut = false;
@@ -935,6 +1134,16 @@ export function generateSampleGradeSheets(
         considerations.push('교우관계', '생활지도');
         separationTargets.push('김서준');
         note = '교우 갈등 이력, 1반 김서준과 분리';
+      } else if (c === 1 && num === 6) {
+        name = '강다은';
+        considerations.push('교우관계');
+        togetherTargets.push('2-6 오서연');
+        note = '등하교 동행으로 2반 오서연과 함께배정 희망';
+      } else if (c === 2 && num === 6) {
+        name = '오서연';
+        considerations.push('교우관계');
+        togetherTargets.push('1-6 강다은');
+        note = '등하교 동행으로 1반 강다은과 함께배정 희망';
       } else if (num === 4) {
         considerations.push('특수학급');
         note = '도움반 주 4시간 이용';
@@ -991,6 +1200,7 @@ export function generateSampleGradeSheets(
         guardian2Phone,
         considerations,
         separationTargets,
+        togetherTargets,
         parentPhone: guardian1Phone,
         address: `${addrObj.apt} ${addrObj.detail}`,
         note,

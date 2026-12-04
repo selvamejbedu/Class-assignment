@@ -41,6 +41,9 @@ function sanitizeStudent(s: StudentRecord, classNumber: number, idx: number): St
   const cleanSeparations = Array.isArray(s.separationTargets)
     ? s.separationTargets.map((t) => clampString(t, 40)).filter(Boolean).slice(0, 10)
     : [];
+  const cleanTogethers = Array.isArray(s.togetherTargets)
+    ? s.togetherTargets.map((t) => clampString(t, 40)).filter(Boolean).slice(0, 10)
+    : [];
 
   const addressApt = clampString(s.addressApt ?? s.address ?? '', 100);
   const addressDetail = clampString(s.addressDetail ?? '', 60);
@@ -73,6 +76,7 @@ function sanitizeStudent(s: StudentRecord, classNumber: number, idx: number): St
     guardian2Phone,
     considerations: cleanConsiderations,
     separationTargets: cleanSeparations,
+    togetherTargets: cleanTogethers,
     parentPhone: primaryPhone,
     address: combinedAddress,
     note: cleanNote,

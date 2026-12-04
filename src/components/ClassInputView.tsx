@@ -69,6 +69,7 @@ function hydrateStudent(s: StudentRecord): StudentRecord {
     guardian2Phone: f.guardian2Phone,
     parentPhone: f.guardian1Phone || f.guardian2Phone,
     address: [f.addressApt, f.addressDetail].filter(Boolean).join(' '),
+    togetherTargets: Array.isArray(s.togetherTargets) ? s.togetherTargets : [],
     isTransferredOut: isTransferStudent(s),
   };
 }
@@ -136,7 +137,10 @@ export function ClassInputView({
 
   // Modals & confirmations
   const [editingTagStudentId, setEditingTagStudentId] = useState<string | null>(null);
-  const [editingSepStudentId, setEditingSepStudentId] = useState<string | null>(null);
+  const [editingRelation, setEditingRelation] = useState<{
+    studentId: string;
+    kind: 'separation' | 'together';
+  } | null>(null);
   const [sepPickerClassTab, setSepPickerClassTab] = useState<number>(selectedClass);
   const [sepPickerSearch, setSepPickerSearch] = useState('');
   const [sepManualInput, setSepManualInput] = useState('');
@@ -175,7 +179,7 @@ export function ClassInputView({
     setIsDirty(false);
     setHasRemoteUpdate(false);
     setEditingTagStudentId(null);
-    setEditingSepStudentId(null);
+    setEditingRelation(null);
     setConfirmResetClassOpen(false);
     loadedClassKeyRef.current = `${room.roomId}:${selectedClass}`;
     loadedSigRef.current = remoteSig;
@@ -200,17 +204,17 @@ export function ClassInputView({
 
   // Close open modals with Escape key
   useEffect(() => {
-    if (!editingTagStudentId && !editingSepStudentId && !pasteModalOpen) return;
+    if (!editingTagStudentId && !editingRelation && !pasteModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (editingSepStudentId) setEditingSepStudentId(null);
+        if (editingRelation) setEditingRelation(null);
         else if (editingTagStudentId) setEditingTagStudentId(null);
         else if (pasteModalOpen) setPasteModalOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingTagStudentId, editingSepStudentId, pasteModalOpen]);
+  }, [editingTagStudentId, editingRelation, pasteModalOpen]);
 
   const pastePreview = useMemo(() => {
     if (!pasteText.trim()) return { students: [], cleanedLineBreaks: 0 };
@@ -264,6 +268,7 @@ export function ClassInputView({
       guardian2Phone: '',
       considerations: [],
       separationTargets: [],
+      togetherTargets: [],
       parentPhone: '',
       address: '',
       note: '',
@@ -337,55 +342,78 @@ export function ClassInputView({
     });
   };
 
-  const openSeparationPicker = (studentId: string) => {
-    setEditingSepStudentId(studentId);
+  const openRelationPicker = (studentId: string, kind: 'separation' | 'together') => {
+    setEditingRelation({ studentId, kind });
     setSepPickerClassTab(selectedClass);
     setSepPickerSearch('');
     setSepManualInput('');
   };
 
-  const toggleSeparationStudent = (sourceId: string, candidate: StudentRecord) => {
+  const toggleRelationStudent = (
+    sourceId: string,
+    candidate: StudentRecord,
+    kind: 'separation' | 'together',
+  ) => {
     if (sourceId === candidate.id) return;
+    const targetField = kind === 'separation' ? 'separationTargets' : 'togetherTargets';
+    const oppositeField = kind === 'separation' ? 'togetherTargets' : 'separationTargets';
+    const label = kind === 'separation' ? '분리요청' : '함께배정';
+    const oppositeLabel = kind === 'separation' ? '함께배정' : '분리요청';
     let limitReached = false;
+    let conflictOpposite = false;
+
     setDraftStudents((prev) =>
       prev.map((s) => {
         if (s.id !== sourceId) return s;
-        const alreadyMatches = s.separationTargets.some((t) =>
+        const currentTargets = s[targetField] ?? [];
+        const oppositeTargets = s[oppositeField] ?? [];
+        const alreadyMatches = currentTargets.some((t) =>
           matchesSeparationTarget(candidate, t),
         );
         if (alreadyMatches) {
           return {
             ...s,
-            separationTargets: s.separationTargets.filter(
+            [targetField]: currentTargets.filter(
               (t) => !matchesSeparationTarget(candidate, t),
             ),
           };
         }
-        if (s.separationTargets.length >= MAX_SEPARATION_TARGETS) {
+        if (oppositeTargets.some((t) => matchesSeparationTarget(candidate, t))) {
+          conflictOpposite = true;
+          return s;
+        }
+        if (currentTargets.length >= MAX_SEPARATION_TARGETS) {
           limitReached = true;
           return s;
         }
         const token = formatSeparationToken(candidate);
         return {
           ...s,
-          separationTargets: [...s.separationTargets, token],
+          [targetField]: [...currentTargets, token],
         };
       }),
     );
-    if (limitReached) {
-      onNotify(`분리요청 학생은 최대 ${MAX_SEPARATION_TARGETS}명까지 지정할 수 있습니다.`);
+    if (conflictOpposite) {
+      onNotify(`${candidate.name} 학생은 이미 ${oppositeLabel} 대상으로 지정되어 있습니다.`);
+    } else if (limitReached) {
+      onNotify(`${label} 학생은 최대 ${MAX_SEPARATION_TARGETS}명까지 지정할 수 있습니다.`);
     } else {
       setIsDirty(true);
     }
   };
 
-  const removeSeparationTarget = (sourceId: string, targetToRemove: string) => {
+  const removeRelationTarget = (
+    sourceId: string,
+    targetToRemove: string,
+    kind: 'separation' | 'together',
+  ) => {
+    const targetField = kind === 'separation' ? 'separationTargets' : 'togetherTargets';
     setDraftStudents((prev) =>
       prev.map((s) =>
         s.id === sourceId
           ? {
               ...s,
-              separationTargets: s.separationTargets.filter((t) => t !== targetToRemove),
+              [targetField]: (s[targetField] ?? []).filter((t) => t !== targetToRemove),
             }
           : s,
       ),
@@ -393,21 +421,24 @@ export function ClassInputView({
     setIsDirty(true);
   };
 
-  const clearSeparationTargets = (sourceId: string) => {
+  const clearRelationTargets = (sourceId: string, kind: 'separation' | 'together') => {
+    const targetField = kind === 'separation' ? 'separationTargets' : 'togetherTargets';
     setDraftStudents((prev) =>
-      prev.map((s) => (s.id === sourceId ? { ...s, separationTargets: [] } : s)),
+      prev.map((s) => (s.id === sourceId ? { ...s, [targetField]: [] } : s)),
     );
     setIsDirty(true);
   };
 
-  const addManualSeparationTargets = (sourceId: string) => {
+  const addManualRelationTargets = (sourceId: string, kind: 'separation' | 'together') => {
     const tokens = parseSeparationText(sepManualInput);
     if (tokens.length === 0) return;
+    const targetField = kind === 'separation' ? 'separationTargets' : 'togetherTargets';
+    const label = kind === 'separation' ? '분리요청' : '함께배정';
     let limitReached = false;
     setDraftStudents((prev) =>
       prev.map((s) => {
         if (s.id !== sourceId) return s;
-        const next = [...s.separationTargets];
+        const next = [...(s[targetField] ?? [])];
         for (const token of tokens) {
           if (next.includes(token)) continue;
           if (next.length >= MAX_SEPARATION_TARGETS) {
@@ -416,13 +447,13 @@ export function ClassInputView({
           }
           next.push(token);
         }
-        return { ...s, separationTargets: next };
+        return { ...s, [targetField]: next };
       }),
     );
     setSepManualInput('');
     setIsDirty(true);
     if (limitReached) {
-      onNotify(`분리요청 학생은 최대 ${MAX_SEPARATION_TARGETS}명까지 지정할 수 있습니다.`);
+      onNotify(`${label} 학생은 최대 ${MAX_SEPARATION_TARGETS}명까지 지정할 수 있습니다.`);
     }
   };
 
@@ -460,7 +491,7 @@ export function ClassInputView({
       delete next[targetId];
       return next;
     });
-    if (editingSepStudentId === targetId) setEditingSepStudentId(null);
+    if (editingRelation?.studentId === targetId) setEditingRelation(null);
     if (editingTagStudentId === targetId) setEditingTagStudentId(null);
     setIsDirty(true);
     setPendingDeleteStudent(null);
@@ -473,7 +504,7 @@ export function ClassInputView({
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setEditingTagStudentId(null);
-      setEditingSepStudentId(null);
+      setEditingRelation(null);
       setIsDirty(true);
       onNotify(`${selectedClass}반 학생 명부를 초기화했습니다.`);
       return;
@@ -495,7 +526,7 @@ export function ClassInputView({
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setEditingTagStudentId(null);
-      setEditingSepStudentId(null);
+      setEditingRelation(null);
       setIsDirty(false);
       setHasRemoteUpdate(false);
       onNotify(`${selectedClass}반 학생 명부를 초기화했습니다.`);
@@ -702,9 +733,12 @@ export function ClassInputView({
     [draftStudents, editingTagStudentId],
   );
 
-  const editingSepStudent = useMemo(
-    () => draftStudents.find((s) => s.id === editingSepStudentId) || null,
-    [draftStudents, editingSepStudentId],
+  const editingRelationStudent = useMemo(
+    () =>
+      editingRelation
+        ? draftStudents.find((s) => s.id === editingRelation.studentId) || null
+        : null,
+    [draftStudents, editingRelation],
   );
 
   // Live student lists per class for the click-to-select separation picker (uses unsaved drafts for active class)
@@ -987,7 +1021,7 @@ export function ClassInputView({
         </div>
 
         <div className="overflow-x-auto max-h-[clamp(24rem,68vh,48rem)] overflow-y-auto">
-          <table className="w-full text-left border-collapse min-w-[1180px] md:min-w-[1220px]">
+          <table className="w-full text-left border-collapse min-w-[1340px] md:min-w-[1380px]">
             <colgroup>
               <col className="w-[52px]" />
               <col className="w-[136px] md:w-[176px]" />
@@ -1000,7 +1034,8 @@ export function ClassInputView({
               <col style={{ width: '122px' }} />
               <col style={{ width: '132px' }} />
               <col style={{ width: '136px' }} />
-              <col style={{ width: '168px' }} />
+              <col style={{ width: '164px' }} />
+              <col style={{ width: '164px' }} />
               <col style={{ width: '48px' }} />
             </colgroup>
             <thead className="sticky top-0 z-20">
@@ -1021,13 +1056,14 @@ export function ClassInputView({
                 <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">비고</th>
                 <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">배정참고사항</th>
                 <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">분리요청</th>
+                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">함께배정</th>
                 <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">삭제</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-border-subtle)] text-xs">
               {draftStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="py-14 px-4 text-center">
+                  <td colSpan={14} className="py-14 px-4 text-center">
                     <FileSpreadsheet className="w-8 h-8 mx-auto text-[var(--color-text-muted)] mb-2.5" />
                     <p className="text-sm font-semibold text-[var(--color-text-primary)]">
                       {selectedClass}반 학생 명부가 비어 있습니다
@@ -1282,7 +1318,7 @@ export function ClassInputView({
                         {student.separationTargets.length === 0 ? (
                           <button
                             type="button"
-                            onClick={() => openSeparationPicker(student.id)}
+                            onClick={() => openRelationPicker(student.id, 'separation')}
                             aria-label={`${student.name || '학생'} 분리요청 학생 선택`}
                             className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
                           >
@@ -1304,7 +1340,9 @@ export function ClassInputView({
                                 <span className="truncate">{target}</span>
                                 <button
                                   type="button"
-                                  onClick={() => removeSeparationTarget(student.id, target)}
+                                  onClick={() =>
+                                    removeRelationTarget(student.id, target, 'separation')
+                                  }
                                   aria-label={`${target} 분리요청 해제`}
                                   className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/15 text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer shrink-0"
                                 >
@@ -1314,7 +1352,7 @@ export function ClassInputView({
                             ))}
                             <button
                               type="button"
-                              onClick={() => openSeparationPicker(student.id)}
+                              onClick={() => openRelationPicker(student.id, 'separation')}
                               aria-label={`${student.name || '학생'} 분리요청 학생 추가`}
                               title="분리요청 학생 선택"
                               className="inline-flex items-center gap-0.5 px-1.5 h-6 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 text-[11px] font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
@@ -1326,7 +1364,80 @@ export function ClassInputView({
                         )}
                       </td>
 
-                      {/* 13. 삭제 */}
+                      {/* 13. 함께배정 학생 (반별·번호별 클릭 선택) */}
+                      <td className="py-[var(--cell-py)] px-1">
+                        {(() => {
+                          const togetherTargets = student.togetherTargets ?? [];
+                          const incomingLinked = (
+                            analysis.togetherPartnersByStudentId[student.id] ?? []
+                          ).filter(
+                            (p) => !togetherTargets.some((t) => matchesSeparationTarget(p, t)),
+                          );
+
+                          if (togetherTargets.length === 0 && incomingLinked.length === 0) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => openRelationPicker(student.id, 'together')}
+                                aria-label={`${student.name || '학생'} 함께배정 학생 선택`}
+                                className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-teal-500/10 border border-transparent hover:border-teal-600/35 transition-colors duration-150 cursor-pointer"
+                              >
+                                {showPlaceholders ? (
+                                  <span className="text-[var(--color-text-muted)] truncate block">
+                                    함께 선택...
+                                  </span>
+                                ) : (
+                                  <span className="sr-only">함께배정 학생 선택</span>
+                                )}
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div className="flex flex-wrap items-center gap-1 py-0.5">
+                              {togetherTargets.map((target) => (
+                                <span
+                                  key={target}
+                                  className="inline-flex items-center gap-0.5 max-w-full pl-1.5 pr-1 h-6 rounded-md bg-teal-500/12 border border-teal-600/30 text-[11px] font-medium text-teal-800 dark:text-teal-200"
+                                >
+                                  <span className="truncate">{target}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      removeRelationTarget(student.id, target, 'together')
+                                    }
+                                    aria-label={`${target} 함께배정 해제`}
+                                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/15 text-teal-700/70 dark:text-teal-300/70 hover:text-[var(--color-danger)] cursor-pointer shrink-0"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </span>
+                              ))}
+                              {incomingLinked.map((p) => (
+                                <span
+                                  key={p.id}
+                                  title={`${p.currentClass}반 ${p.name} 학생 측에서 함께배정으로 연결됨`}
+                                  className="inline-flex items-center px-1.5 h-6 rounded-md bg-teal-500/8 border border-dashed border-teal-600/35 text-[11px] font-medium text-teal-700 dark:text-teal-300"
+                                >
+                                  ↔ {p.currentClass}-{p.studentNumber} {p.name}
+                                </span>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => openRelationPicker(student.id, 'together')}
+                                aria-label={`${student.name || '학생'} 함께배정 학생 추가`}
+                                title="함께배정 학생 선택"
+                                className="inline-flex items-center gap-0.5 px-1.5 h-6 rounded-md bg-teal-500/15 hover:bg-teal-500/25 text-[11px] font-semibold text-teal-700 dark:text-teal-300 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                선택
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </td>
+
+                      {/* 14. 삭제 */}
                       <td className="py-[var(--cell-py)] px-1 text-center">
                         <button
                           type="button"
@@ -1412,263 +1523,318 @@ export function ClassInputView({
         </div>
       )}
 
-      {/* Separation Target Picker Modal (By Class & Student Number) */}
-      {editingSepStudent && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setEditingSepStudentId(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="sep-modal-title"
-            className="w-full max-w-2xl max-h-[86vh] bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-2xl flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="shrink-0 px-5 py-3.5 border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h3
-                  id="sep-modal-title"
-                  className="text-sm font-bold text-[var(--color-text-primary)] truncate"
-                >
-                  분리요청 학생 선택 · {selectedClass}반 {editingSepStudent.studentNumber}번{' '}
-                  {editingSepStudent.name || '이름 미입력'}
-                </h3>
-                <p className="mt-0.5 text-2xs text-[var(--color-text-secondary)]">
-                  반과 번호로 클릭해 지정하세요 · 자동편성과 충돌 검사에 양방향 반영됩니다 (
-                  <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
-                    {editingSepStudent.separationTargets.length}/{MAX_SEPARATION_TARGETS}명
-                  </span>
-                  )
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingSepStudentId(null)}
-                aria-label="닫기"
-                className="p-1.5 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[var(--color-text-secondary)] transition-colors duration-150 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* Separation / Together Target Picker Modal (By Class & Student Number) */}
+      {editingRelation && editingRelationStudent && (() => {
+        const isTogether = editingRelation.kind === 'together';
+        const activeTargets = isTogether
+          ? (editingRelationStudent.togetherTargets ?? [])
+          : editingRelationStudent.separationTargets;
+        const oppositeTargets = isTogether
+          ? editingRelationStudent.separationTargets
+          : (editingRelationStudent.togetherTargets ?? []);
 
-            {/* Selected Targets Strip */}
-            {editingSepStudent.separationTargets.length > 0 && (
-              <div className="shrink-0 px-5 py-2.5 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {editingSepStudent.separationTargets.map((target) => (
-                    <button
-                      key={target}
-                      type="button"
-                      onClick={() => removeSeparationTarget(editingSepStudent.id, target)}
-                      title="클릭하여 해제"
-                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-[var(--color-surface)] border border-[#0062CC]/35 text-xs font-medium text-[var(--color-text-primary)] hover:border-red-500/50 hover:text-[var(--color-danger)] transition-colors duration-150 cursor-pointer"
-                    >
-                      <span>{target}</span>
-                      <X className="w-3 h-3" />
-                    </button>
-                  ))}
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setEditingRelation(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="relation-modal-title"
+              className="w-full max-w-2xl max-h-[86vh] bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-2xl flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="shrink-0 px-5 py-3.5 border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3
+                    id="relation-modal-title"
+                    className="text-sm font-bold text-[var(--color-text-primary)] truncate"
+                  >
+                    {isTogether ? '함께배정 학생 선택' : '분리요청 학생 선택'} · {selectedClass}반{' '}
+                    {editingRelationStudent.studentNumber}번{' '}
+                    {editingRelationStudent.name || '이름 미입력'}
+                  </h3>
+                  <p className="mt-0.5 text-2xs text-[var(--color-text-secondary)]">
+                    {isTogether
+                      ? '반과 번호로 클릭해 지정하세요 · 연결된 학생 중 한 명을 배정·이동하면 같이 이동합니다'
+                      : '반과 번호로 클릭해 지정하세요 · 자동편성과 충돌 검사에 양방향 반영됩니다'}{' '}
+                    (
+                    <span className="font-mono-num font-semibold text-[var(--color-text-primary)]">
+                      {activeTargets.length}/{MAX_SEPARATION_TARGETS}명
+                    </span>
+                    )
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => clearSeparationTargets(editingSepStudent.id)}
-                  className="text-2xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => setEditingRelation(null)}
+                  aria-label="닫기"
+                  className="p-1.5 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[var(--color-text-secondary)] transition-colors duration-150 cursor-pointer shrink-0"
                 >
-                  모두 해제
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            )}
 
-            {/* Search & Class Tabs */}
-            <div className="shrink-0 px-5 pt-3.5 pb-2.5 space-y-2.5 border-b border-[var(--color-border-subtle)]">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
-                <input
-                  type="text"
-                  value={sepPickerSearch}
-                  onChange={(e) => setSepPickerSearch(e.target.value)}
-                  placeholder="전체 반에서 이름·번호 검색 (예: 김서준, 2-5)"
-                  className="w-full h-9 pl-9 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
-                />
-                {sepPickerSearch && (
+              {/* Selected Targets Strip */}
+              {activeTargets.length > 0 && (
+                <div className="shrink-0 px-5 py-2.5 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeTargets.map((target) => (
+                      <button
+                        key={target}
+                        type="button"
+                        onClick={() =>
+                          removeRelationTarget(
+                            editingRelationStudent.id,
+                            target,
+                            editingRelation.kind,
+                          )
+                        }
+                        title="클릭하여 해제"
+                        className={`inline-flex items-center gap-1 h-7 px-2 rounded-md bg-[var(--color-surface)] border text-xs font-medium text-[var(--color-text-primary)] hover:border-red-500/50 hover:text-[var(--color-danger)] transition-colors duration-150 cursor-pointer ${
+                          isTogether ? 'border-teal-600/45' : 'border-[#0062CC]/35'
+                        }`}
+                      >
+                        <span>{target}</span>
+                        <X className="w-3 h-3" />
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setSepPickerSearch('')}
-                    aria-label="검색어 지우기"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                    onClick={() =>
+                      clearRelationTargets(editingRelationStudent.id, editingRelation.kind)
+                    }
+                    className="text-2xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    모두 해제
                   </button>
+                </div>
+              )}
+
+              {/* Search & Class Tabs */}
+              <div className="shrink-0 px-5 pt-3.5 pb-2.5 space-y-2.5 border-b border-[var(--color-border-subtle)]">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
+                  <input
+                    type="text"
+                    value={sepPickerSearch}
+                    onChange={(e) => setSepPickerSearch(e.target.value)}
+                    placeholder="전체 반에서 이름·번호 검색 (예: 김서준, 2-5)"
+                    className="w-full h-9 pl-9 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                  />
+                  {sepPickerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSepPickerSearch('')}
+                      aria-label="검색어 지우기"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {!sepPickerSearch.trim() && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {gradeStudentsByClass.map((grp) => {
+                      const active = sepPickerClassTab === grp.classNumber;
+                      const isMine = grp.classNumber === selectedClass;
+                      const selectedInClass = grp.students.filter(
+                        (cand) =>
+                          cand.id !== editingRelationStudent.id &&
+                          activeTargets.some((t) => matchesSeparationTarget(cand, t)),
+                      ).length;
+
+                      return (
+                        <button
+                          key={grp.classNumber}
+                          type="button"
+                          onClick={() => setSepPickerClassTab(grp.classNumber)}
+                          className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
+                            active
+                              ? isTogether
+                                ? 'bg-teal-600 text-white font-semibold'
+                                : 'bg-[#0062CC] text-white font-semibold'
+                              : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          <span>
+                            {grp.classNumber}반{isMine ? ' (우리반)' : ''}
+                          </span>
+                          <span
+                            className={`font-mono-num text-2xs ${
+                              active ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {grp.students.length}
+                          </span>
+                          {selectedInClass > 0 && (
+                            <span
+                              className={`font-mono-num text-2xs font-bold ${
+                                active
+                                  ? 'text-amber-200'
+                                  : isTogether
+                                    ? 'text-teal-600 dark:text-teal-400'
+                                    : 'text-[var(--color-primary)]'
+                              }`}
+                            >
+                              · {selectedInClass}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
 
-              {!sepPickerSearch.trim() && (
-                <div className="flex flex-wrap items-center gap-1">
-                  {gradeStudentsByClass.map((grp) => {
-                    const active = sepPickerClassTab === grp.classNumber;
-                    const isMine = grp.classNumber === selectedClass;
-                    const selectedInClass = grp.students.filter(
-                      (cand) =>
-                        cand.id !== editingSepStudent.id &&
-                        editingSepStudent.separationTargets.some((t) =>
-                          matchesSeparationTarget(cand, t),
-                        ),
-                    ).length;
+              {/* Numbered Student Grid */}
+              <div className="flex-1 min-h-[200px] overflow-y-auto px-5 py-3.5">
+                {visibleSepPickerStudents.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[var(--color-text-muted)] space-y-1">
+                    <p className="font-medium text-[var(--color-text-secondary)]">
+                      {sepPickerSearch.trim()
+                        ? `'${sepPickerSearch}'와 일치하는 학생이 없습니다.`
+                        : `${sepPickerClassTab}반에 아직 등록된 학생이 없습니다.`}
+                    </p>
+                    <p className="text-2xs">
+                      다른 반 명부가 아직 입력되지 않았다면 아래 직접 추가 칸으로 먼저 등록할 수 있습니다.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                    {visibleSepPickerStudents.map((cand) => {
+                      const isSelf = cand.id === editingRelationStudent.id;
+                      const isSelected =
+                        !isSelf &&
+                        activeTargets.some((t) => matchesSeparationTarget(cand, t));
+                      const isOpposite =
+                        !isSelf &&
+                        oppositeTargets.some((t) => matchesSeparationTarget(cand, t));
+                      const isHomonym = analysis.homonymNames.has(cand.name.trim());
+                      const showClassPrefix = Boolean(sepPickerSearch.trim());
 
-                    return (
-                      <button
-                        key={grp.classNumber}
-                        type="button"
-                        onClick={() => setSepPickerClassTab(grp.classNumber)}
-                        className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
-                          active
-                            ? 'bg-[#0062CC] text-white font-semibold'
-                            : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
-                        }`}
-                      >
-                        <span>
-                          {grp.classNumber}반{isMine ? ' (우리반)' : ''}
-                        </span>
-                        <span
-                          className={`font-mono-num text-2xs ${
-                            active ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                      return (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          disabled={isSelf}
+                          onClick={() =>
+                            toggleRelationStudent(
+                              editingRelationStudent.id,
+                              cand,
+                              editingRelation.kind,
+                            )
+                          }
+                          className={`h-10 px-2.5 rounded-lg border text-left transition-colors duration-150 flex items-center justify-between gap-1.5 min-w-0 ${
+                            isSelf
+                              ? 'opacity-45 cursor-not-allowed bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)]'
+                              : isSelected
+                                ? isTogether
+                                  ? 'bg-teal-600 text-white border-teal-600 cursor-pointer'
+                                  : 'bg-[#0062CC] text-white border-[#0062CC] cursor-pointer'
+                                : isOpposite
+                                  ? 'opacity-65 bg-[var(--color-surface-subtle)] border-dashed border-[var(--color-border)] text-[var(--color-text-secondary)] cursor-pointer'
+                                  : 'bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)] hover:border-[#0062CC]/50 text-[var(--color-text-primary)] cursor-pointer'
                           }`}
                         >
-                          {grp.students.length}
-                        </span>
-                        {selectedInClass > 0 && (
-                          <span
-                            className={`font-mono-num text-2xs font-bold ${
-                              active ? 'text-amber-200' : 'text-[var(--color-primary)]'
-                            }`}
-                          >
-                            · {selectedInClass}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Numbered Student Grid */}
-            <div className="flex-1 min-h-[200px] overflow-y-auto px-5 py-3.5">
-              {visibleSepPickerStudents.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[var(--color-text-muted)] space-y-1">
-                  <p className="font-medium text-[var(--color-text-secondary)]">
-                    {sepPickerSearch.trim()
-                      ? `'${sepPickerSearch}'와 일치하는 학생이 없습니다.`
-                      : `${sepPickerClassTab}반에 아직 등록된 학생이 없습니다.`}
-                  </p>
-                  <p className="text-2xs">
-                    다른 반 명부가 아직 입력되지 않았다면 아래 직접 추가 칸으로 먼저 등록할 수 있습니다.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                  {visibleSepPickerStudents.map((cand) => {
-                    const isSelf = cand.id === editingSepStudent.id;
-                    const isSelected =
-                      !isSelf &&
-                      editingSepStudent.separationTargets.some((t) =>
-                        matchesSeparationTarget(cand, t),
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`font-mono-num text-2xs font-bold shrink-0 ${
+                                isSelected ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                              }`}
+                            >
+                              {showClassPrefix
+                                ? `${cand.currentClass}-${cand.studentNumber}`
+                                : `${cand.studentNumber}`}
+                            </span>
+                            <span className="text-xs font-semibold truncate">{cand.name}</span>
+                            <span
+                              className={`text-2xs shrink-0 ${
+                                isSelected
+                                  ? 'text-white/85'
+                                  : cand.gender === '남'
+                                    ? 'text-sky-700 dark:text-sky-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              {cand.gender}
+                            </span>
+                          </div>
+                          {isSelf ? (
+                            <span className="text-2xs text-[var(--color-text-muted)] shrink-0">
+                              본인
+                            </span>
+                          ) : isSelected ? (
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                          ) : isOpposite ? (
+                            <span className="text-2xs font-semibold text-[var(--color-warning)] shrink-0">
+                              {isTogether ? '분리됨' : '함께됨'}
+                            </span>
+                          ) : isHomonym ? (
+                            <span className="text-2xs font-semibold text-[var(--color-warning)] shrink-0">
+                              동명
+                            </span>
+                          ) : null}
+                        </button>
                       );
-                    const isHomonym = analysis.homonymNames.has(cand.name.trim());
-                    const showClassPrefix = Boolean(sepPickerSearch.trim());
+                    })}
+                  </div>
+                )}
+              </div>
 
-                    return (
-                      <button
-                        key={cand.id}
-                        type="button"
-                        disabled={isSelf}
-                        onClick={() => toggleSeparationStudent(editingSepStudent.id, cand)}
-                        className={`h-10 px-2.5 rounded-lg border text-left transition-colors duration-150 flex items-center justify-between gap-1.5 min-w-0 ${
-                          isSelf
-                            ? 'opacity-45 cursor-not-allowed bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)]'
-                            : isSelected
-                              ? 'bg-[#0062CC] text-white border-[#0062CC] cursor-pointer'
-                              : 'bg-[var(--color-surface-subtle)]/70 hover:bg-[var(--color-surface-subtle)] border-[var(--color-border-subtle)] hover:border-[#0062CC]/50 text-[var(--color-text-primary)] cursor-pointer'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`font-mono-num text-2xs font-bold shrink-0 ${
-                              isSelected ? 'text-white/85' : 'text-[var(--color-text-muted)]'
-                            }`}
-                          >
-                            {showClassPrefix
-                              ? `${cand.currentClass}-${cand.studentNumber}`
-                              : `${cand.studentNumber}`}
-                          </span>
-                          <span className="text-xs font-semibold truncate">{cand.name}</span>
-                          <span
-                            className={`text-2xs shrink-0 ${
-                              isSelected
-                                ? 'text-white/85'
-                                : cand.gender === '남'
-                                  ? 'text-sky-700 dark:text-sky-400'
-                                  : 'text-rose-700 dark:text-rose-400'
-                            }`}
-                          >
-                            {cand.gender}
-                          </span>
-                        </div>
-                        {isSelf ? (
-                          <span className="text-2xs text-[var(--color-text-muted)] shrink-0">
-                            본인
-                          </span>
-                        ) : isSelected ? (
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                        ) : isHomonym ? (
-                          <span className="text-2xs font-semibold text-[var(--color-warning)] shrink-0">
-                            동명
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Footer: Manual Fallback for Unentered Classes + Done */}
-            <div className="shrink-0 px-5 py-3 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                <input
-                  type="text"
-                  value={sepManualInput}
-                  onChange={(e) => setSepManualInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addManualSeparationTargets(editingSepStudent.id);
+              {/* Footer: Manual Fallback for Unentered Classes + Done */}
+              <div className="shrink-0 px-5 py-3 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                  <input
+                    type="text"
+                    value={sepManualInput}
+                    onChange={(e) => setSepManualInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addManualRelationTargets(
+                          editingRelationStudent.id,
+                          editingRelation.kind,
+                        );
+                      }
+                    }}
+                    placeholder="미입력 반 학생 직접 추가 (예: 2반 홍길동)"
+                    className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                  />
+                  <button
+                    type="button"
+                    disabled={!sepManualInput.trim()}
+                    onClick={() =>
+                      addManualRelationTargets(
+                        editingRelationStudent.id,
+                        editingRelation.kind,
+                      )
                     }
-                  }}
-                  placeholder="미입력 반 학생 직접 추가 (예: 2반 홍길동)"
-                  className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
-                />
+                    className="h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-45 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    추가
+                  </button>
+                </div>
                 <button
                   type="button"
-                  disabled={!sepManualInput.trim()}
-                  onClick={() => addManualSeparationTargets(editingSepStudent.id)}
-                  className="h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-45 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => setEditingRelation(null)}
+                  className={`h-9 px-5 rounded-lg text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                    isTogether
+                      ? 'bg-teal-600 hover:bg-teal-700'
+                      : 'bg-[#0062CC] hover:bg-[#004FA6]'
+                  }`}
                 >
-                  추가
+                  완료
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingSepStudentId(null)}
-                className="h-9 px-5 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                완료
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Excel / Sheets Paste Modal */}
       {pasteModalOpen && (
@@ -1729,7 +1895,7 @@ export function ClassInputView({
               rows={8}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder={`번호\t학생명\t주소(아파트)\t번지(동/호)\t동거학생\t보호자1\t전화번호\t보호자2\t전화번호\t비고\t배정참고사항\t분리요청\n1\t김서준\t푸른마을 포스코더샵\t102동 804호\t3학년 김서윤\t김민수(부)\t010-2345-6789\t이지영(모)\t010-3456-7890\t\t교우관계\t이도윤`}
+              placeholder={`번호\t학생명\t주소(아파트)\t번지(동/호)\t동거학생\t보호자1\t전화번호\t보호자2\t전화번호\t비고\t배정참고사항\t분리요청\t함께배정\n1\t김서준\t푸른마을 포스코더샵\t102동 804호\t3학년 김서윤\t김민수(부)\t010-2345-6789\t이지영(모)\t010-3456-7890\t\t교우관계\t이도윤\t2-6 오서연`}
               className="w-full p-3.5 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs font-code text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
             />
 

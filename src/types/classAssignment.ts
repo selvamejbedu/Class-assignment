@@ -22,6 +22,7 @@ export interface StudentRecord {
   guardian2Phone?: string; // 보호자2 전화번호
   considerations: string[];
   separationTargets: string[];
+  togetherTargets?: string[];
   parentPhone: string; // 레거시 호환용 (보호자1 전화번호 자동 동기화)
   address: string; // 레거시 호환용 (주소(아파트) + 번지(동/호) 자동 동기화)
   note: string;
@@ -126,7 +127,7 @@ export interface UserRoomRef {
 
 export interface ConflictAlert {
   id: string;
-  type: 'homonym' | 'separation' | 'twin' | 'quota';
+  type: 'homonym' | 'separation' | 'twin' | 'quota' | 'together';
   severity: 'error' | 'warning';
   assignedClass: number;
   title: string;
@@ -170,6 +171,7 @@ export interface GradeAnalysis {
   totalOutOfQuota: number;
   homonymNames: Set<string>;
   homonymGroups: Record<string, StudentRecord[]>;
+  togetherPartnersByStudentId: Record<string, StudentRecord[]>;
   newClasses: NewClassStats[];
   crossTab: CrossTabRow[];
   conflicts: ConflictAlert[];
