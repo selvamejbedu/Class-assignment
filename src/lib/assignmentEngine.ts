@@ -876,6 +876,108 @@ export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: str
   return candidateName === target;
 }
 
+function computeStudentPriorityScore(
+  s: StudentRecord,
+  nameCounts: Record<string, number>,
+): number {
+  let score = 0;
+  if (s.considerations.includes('특수학급')) score += 100;
+  if (s.considerations.includes('쌍둥이')) score += 80;
+  if (s.separationTargets.length > 0) score += 70 + s.separationTargets.length * 10;
+  if ((s.togetherTargets?.length ?? 0) > 0) score += 75;
+  if ((nameCounts[s.name.trim()] || 0) > 1) score += 60;
+  if (s.considerations.includes('폭력성') || s.considerations.includes('생활지도')) score += 45;
+  if (s.considerations.includes('학부모')) score += 35;
+  if (isTransferStudent(s)) score += 30;
+  score += s.considerations.length * 12;
+  return score;
+}
+
+function computeUnitPriority(
+  unit: StudentRecord[],
+  nameCounts: Record<string, number>,
+): number {
+  const maxP = Math.max(...unit.map((s) => computeStudentPriorityScore(s, nameCounts)));
+  return maxP + (unit.length > 1 ? 90 + unit.length * 15 : 0);
+}
+
+function evaluateUnitPlacementCost(
+  unit: StudentRecord[],
+  existingMembers: StudentRecord[],
+  maxStudentsPerClass: number,
+): number {
+  const unitIds = new Set(unit.map((s) => s.id));
+  const simMembers = [...existingMembers];
+  let cost = 0;
+
+  for (const s of unit) {
+    const quotaMembers = simMembers.filter((m) => !m.isOutOfQuota).length;
+
+    // Hard penalties
+    if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
+      cost += 50000;
+    }
+    // Homonym conflict
+    if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
+      cost += 20000;
+    }
+    // Separation / twin conflict (bidirectional check)
+    const hasSepConflict = simMembers.some(
+      (m) =>
+        s.separationTargets.some((t) => matchesSeparationTarget(m, t)) ||
+        m.separationTargets.some((t) => matchesSeparationTarget(s, t)),
+    );
+    if (hasSepConflict) {
+      cost += 30000;
+    }
+
+    // Implicit twin separation (skip members of the same together unit)
+    if (s.considerations.includes('쌍둥이')) {
+      const hasLikelyTwin = simMembers.some(
+        (m) =>
+          !unitIds.has(m.id) &&
+          m.considerations.includes('쌍둥이') &&
+          ((m.name.trim().charAt(0) !== '' && m.name.trim().charAt(0) === s.name.trim().charAt(0)) ||
+            (s.cohabitingStudent && s.cohabitingStudent.includes(m.name.trim())) ||
+            (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
+      );
+      if (hasLikelyTwin) {
+        cost += 12000;
+      }
+    }
+
+    // Soft balance terms (use quota count for in-quota headcount fairness)
+    cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 120;
+    if (s.isOutOfQuota) {
+      const outOfQuotaCount = simMembers.filter((m) => m.isOutOfQuota).length;
+      cost += outOfQuotaCount * 220;
+    }
+
+    const sameGenderCount = simMembers.filter((m) => m.gender === s.gender).length;
+    cost += sameGenderCount * 95;
+
+    const sameOriginCount = simMembers.filter((m) => m.currentClass === s.currentClass).length;
+    cost += sameOriginCount * 18;
+
+    // Distribute 전출예정 students evenly across new classes so actual transfers keep classes balanced
+    if (isTransferStudent(s)) {
+      const sameTransferCount = simMembers.filter((m) => isTransferStudent(m)).length;
+      cost += sameTransferCount * 240;
+    }
+
+    // Distribute consideration tags evenly
+    for (const tag of s.considerations) {
+      const sameTagCount = simMembers.filter((m) => m.considerations.includes(tag)).length;
+      const weight = tag === '특수학급' ? 500 : tag === '폭력성' || tag === '생활지도' ? 220 : 85;
+      cost += sameTagCount * weight;
+    }
+
+    simMembers.push(s);
+  }
+
+  return cost;
+}
+
 /**
  * Automatic Balanced Class Assignment Algorithm
  * Balances:
@@ -895,153 +997,154 @@ export function autoAssignClasses(
     ...sheet,
     students: sheet.students.map((s) => ({
       ...s,
+      currentClass: sheet.classNumber,
       assignedClass: 0,
     })),
   }));
 
-  type StudentRef = { sheetIdx: number; studentIdx: number; student: StudentRecord };
-  const activeRefs: StudentRef[] = [];
-  cloned.forEach((sheet, sheetIdx) => {
-    sheet.students.forEach((student, studentIdx) => {
-      activeRefs.push({ sheetIdx, studentIdx, student });
-    });
-  });
+  const allStudents: StudentRecord[] = cloned.flatMap((sh) => sh.students);
 
-  // Count homonyms
   const nameCounts: Record<string, number> = {};
   const homonymNames = new Set<string>();
-  activeRefs.forEach(({ student }) => {
+  allStudents.forEach((student) => {
     const clean = student.name.trim();
     nameCounts[clean] = (nameCounts[clean] || 0) + 1;
     if (nameCounts[clean] > 1) homonymNames.add(clean);
   });
 
-  // Group linked 함께배정 students into atomic placement units
-  const refById = new Map<string, StudentRef>();
-  activeRefs.forEach((ref) => refById.set(ref.student.id, ref));
-  const { components } = buildTogetherComponents(
-    activeRefs.map((r) => r.student),
-    homonymNames,
-  );
-  const units: StudentRef[][] = components.map((comp) =>
-    comp.map((s) => refById.get(s.id)!).filter(Boolean),
-  );
-
-  // Sort high-constraint units first for optimal greedy placement
-  const priorityScore = (s: StudentRecord) => {
-    let score = 0;
-    if (s.considerations.includes('특수학급')) score += 100;
-    if (s.considerations.includes('쌍둥이')) score += 80;
-    if (s.separationTargets.length > 0) score += 70 + s.separationTargets.length * 10;
-    if ((s.togetherTargets?.length ?? 0) > 0) score += 75;
-    if ((nameCounts[s.name.trim()] || 0) > 1) score += 60;
-    if (s.considerations.includes('폭력성') || s.considerations.includes('생활지도')) score += 45;
-    if (s.considerations.includes('학부모')) score += 35;
-    if (isTransferStudent(s)) score += 30;
-    score += s.considerations.length * 12;
-    return score;
-  };
-
-  const unitPriority = (unit: StudentRef[]) => {
-    const maxP = Math.max(...unit.map((r) => priorityScore(r.student)));
-    return maxP + (unit.length > 1 ? 90 + unit.length * 15 : 0);
-  };
+  const { components: units } = buildTogetherComponents(allStudents, homonymNames);
 
   units.sort((a, b) => {
-    const diff = unitPriority(b) - unitPriority(a);
+    const diff = computeUnitPriority(b, nameCounts) - computeUnitPriority(a, nameCounts);
     if (diff !== 0) return diff;
-    return a[0].student.name.localeCompare(b[0].student.name, 'ko');
+    return a[0].name.localeCompare(b[0].name, 'ko');
   });
 
   const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
 
   for (let unitIdx = 0; unitIdx < units.length; unitIdx++) {
     const unit = units[unitIdx];
-    const unitIds = new Set(unit.map((r) => r.student.id));
     let bestClassIdx = unitIdx % nextClassCount;
     let bestCost = Number.POSITIVE_INFINITY;
 
     for (let step = 0; step < nextClassCount; step++) {
       // Rotate tie-breaking start class so equal-cost units distribute evenly
       const c = (step + unitIdx) % nextClassCount;
-      const simMembers = [...buckets[c]];
-      let cost = 0;
-
-      for (const ref of unit) {
-        const s = ref.student;
-        const quotaMembers = simMembers.filter((m) => !m.isOutOfQuota).length;
-
-        // Hard penalties
-        if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
-          cost += 50000;
-        }
-        // Homonym conflict
-        if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
-          cost += 20000;
-        }
-        // Separation / twin conflict (bidirectional check)
-        const hasSepConflict = simMembers.some(
-          (m) =>
-            s.separationTargets.some((t) => matchesSeparationTarget(m, t)) ||
-            m.separationTargets.some((t) => matchesSeparationTarget(s, t)),
-        );
-        if (hasSepConflict) {
-          cost += 30000;
-        }
-
-        // Implicit twin separation (skip members of the same together unit)
-        if (s.considerations.includes('쌍둥이')) {
-          const hasLikelyTwin = simMembers.some(
-            (m) =>
-              !unitIds.has(m.id) &&
-              m.considerations.includes('쌍둥이') &&
-              ((m.name.trim().charAt(0) !== '' && m.name.trim().charAt(0) === s.name.trim().charAt(0)) ||
-                (s.cohabitingStudent && s.cohabitingStudent.includes(m.name.trim())) ||
-                (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
-          );
-          if (hasLikelyTwin) {
-            cost += 12000;
-          }
-        }
-
-        // Soft balance terms (use quota count for in-quota headcount fairness)
-        cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 120;
-        if (s.isOutOfQuota) {
-          const outOfQuotaCount = simMembers.filter((m) => m.isOutOfQuota).length;
-          cost += outOfQuotaCount * 220;
-        }
-
-        const sameGenderCount = simMembers.filter((m) => m.gender === s.gender).length;
-        cost += sameGenderCount * 95;
-
-        const sameOriginCount = simMembers.filter((m) => m.currentClass === s.currentClass).length;
-        cost += sameOriginCount * 18;
-
-        // Distribute 전출예정 students evenly across new classes so actual transfers keep classes balanced
-        if (isTransferStudent(s)) {
-          const sameTransferCount = simMembers.filter((m) => isTransferStudent(m)).length;
-          cost += sameTransferCount * 240;
-        }
-
-        // Distribute consideration tags evenly
-        for (const tag of s.considerations) {
-          const sameTagCount = simMembers.filter((m) => m.considerations.includes(tag)).length;
-          const weight = tag === '특수학급' ? 500 : tag === '폭력성' || tag === '생활지도' ? 220 : 85;
-          cost += sameTagCount * weight;
-        }
-
-        simMembers.push(s);
-      }
-
+      const cost = evaluateUnitPlacementCost(unit, buckets[c], maxStudentsPerClass);
       if (cost < bestCost) {
         bestCost = cost;
         bestClassIdx = c;
       }
     }
 
-    for (const ref of unit) {
-      ref.student.assignedClass = bestClassIdx + 1;
-      buckets[bestClassIdx].push(ref.student);
+    for (const student of unit) {
+      student.assignedClass = bestClassIdx + 1;
+      buckets[bestClassIdx].push(student);
+    }
+  }
+
+  return cloned;
+}
+
+/**
+ * Auto-assigns students from a single existing class (`targetClassNumber`)
+ * while preserving all other classes' existing assignments and (optionally)
+ * already-assigned students inside `targetClassNumber`.
+ */
+export function autoAssignSingleClass(
+  sheets: ClassSheet[],
+  targetClassNumber: number,
+  nextClassCount: number,
+  maxStudentsPerClass: number,
+  options?: { onlyUnassigned?: boolean },
+): ClassSheet[] {
+  const onlyUnassigned = options?.onlyUnassigned ?? true;
+
+  const cloned: ClassSheet[] = sheets.map((sheet) => ({
+    ...sheet,
+    students: sheet.students.map((s) => ({
+      ...s,
+      currentClass: sheet.classNumber,
+      assignedClass:
+        !onlyUnassigned && sheet.classNumber === targetClassNumber
+          ? 0
+          : s.assignedClass >= 1 && s.assignedClass <= nextClassCount
+            ? s.assignedClass
+            : 0,
+    })),
+  }));
+
+  const allStudents: StudentRecord[] = cloned.flatMap((sh) => sh.students);
+
+  const nameCounts: Record<string, number> = {};
+  const homonymNames = new Set<string>();
+  allStudents.forEach((student) => {
+    const clean = student.name.trim();
+    nameCounts[clean] = (nameCounts[clean] || 0) + 1;
+    if (nameCounts[clean] > 1) homonymNames.add(clean);
+  });
+
+  const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
+  for (const s of allStudents) {
+    if (s.assignedClass >= 1 && s.assignedClass <= nextClassCount) {
+      buckets[s.assignedClass - 1].push(s);
+    }
+  }
+
+  const { components } = buildTogetherComponents(allStudents, homonymNames);
+
+  // Only process units that have at least one unassigned student in targetClassNumber
+  const unitsToAssign: StudentRecord[][] = [];
+  for (const comp of components) {
+    const hasTargetUnassigned = comp.some(
+      (s) =>
+        s.currentClass === targetClassNumber &&
+        (s.assignedClass < 1 || s.assignedClass > nextClassCount),
+    );
+    if (!hasTargetUnassigned) continue;
+
+    const lockedMembers = comp.filter(
+      (s) => s.assignedClass >= 1 && s.assignedClass <= nextClassCount,
+    );
+    const unassignedMembers = comp.filter(
+      (s) => s.assignedClass < 1 || s.assignedClass > nextClassCount,
+    );
+
+    if (lockedMembers.length > 0) {
+      // Follow an already-assigned together partner's class
+      const targetAssigned = lockedMembers[0].assignedClass;
+      for (const member of unassignedMembers) {
+        member.assignedClass = targetAssigned;
+        buckets[targetAssigned - 1].push(member);
+      }
+    } else if (unassignedMembers.length > 0) {
+      unitsToAssign.push(unassignedMembers);
+    }
+  }
+
+  unitsToAssign.sort((a, b) => {
+    const diff = computeUnitPriority(b, nameCounts) - computeUnitPriority(a, nameCounts);
+    if (diff !== 0) return diff;
+    return a[0].name.localeCompare(b[0].name, 'ko');
+  });
+
+  for (let unitIdx = 0; unitIdx < unitsToAssign.length; unitIdx++) {
+    const unit = unitsToAssign[unitIdx];
+    let bestClassIdx = unitIdx % nextClassCount;
+    let bestCost = Number.POSITIVE_INFINITY;
+
+    for (let step = 0; step < nextClassCount; step++) {
+      const c = (step + unitIdx) % nextClassCount;
+      const cost = evaluateUnitPlacementCost(unit, buckets[c], maxStudentsPerClass);
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestClassIdx = c;
+      }
+    }
+
+    for (const student of unit) {
+      student.assignedClass = bestClassIdx + 1;
+      buckets[bestClassIdx].push(student);
     }
   }
 

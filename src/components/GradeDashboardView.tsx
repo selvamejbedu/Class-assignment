@@ -29,7 +29,7 @@ import {
   type GradeRoom,
   type StudentRecord,
 } from '../types/classAssignment';
-import { autoAssignClasses } from '../lib/assignmentEngine';
+import { autoAssignClasses, autoAssignSingleClass } from '../lib/assignmentEngine';
 import { batchSaveAllClassSheets, saveClassSheet } from '../lib/roomService';
 import { ConfirmDialog } from './ConfirmDialog';
 import boyIcon3d from '../assets/images/boy_icon_3d_1796262282255.jpg';
@@ -339,6 +339,86 @@ export function GradeDashboardView({
     } catch (err) {
       onNotify(
         err instanceof Error ? `자동 편성 실패: ${err.message}` : '자동 편성에 실패했습니다.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAutoAssignSingleClass = async (
+    targetClassNumber: number,
+    onlyUnassigned: boolean,
+  ) => {
+    const targetSheet = sheets.find((s) => s.classNumber === targetClassNumber);
+    if (!targetSheet || targetSheet.students.length === 0) {
+      onNotify(`기존 ${targetClassNumber}반에 편성할 학생이 없습니다.`);
+      return;
+    }
+
+    const prevUnassignedCount = targetSheet.students.filter(
+      (s) =>
+        !s.assignedClass ||
+        s.assignedClass < 1 ||
+        s.assignedClass > room.nextClassCount,
+    ).length;
+
+    if (onlyUnassigned && prevUnassignedCount === 0) {
+      onNotify(`기존 ${targetClassNumber}반에는 미배정 학생이 없습니다.`);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const nextSheets = autoAssignSingleClass(
+        sheets,
+        targetClassNumber,
+        room.nextClassCount,
+        room.maxStudentsPerClass,
+        { onlyUnassigned },
+      );
+
+      const modifiedSheets: ClassSheet[] = [];
+      for (const nextSh of nextSheets) {
+        const prevSh = sheets.find((s) => s.classNumber === nextSh.classNumber);
+        if (!prevSh) continue;
+        const changed = nextSh.students.some((ns, idx) => {
+          const ps = prevSh.students[idx];
+          return !ps || ps.assignedClass !== ns.assignedClass;
+        });
+        if (changed) {
+          modifiedSheets.push(nextSh);
+        }
+      }
+
+      if (modifiedSheets.length === 0) {
+        onNotify(`기존 ${targetClassNumber}반에 변경된 배정이 없습니다.`);
+        return;
+      }
+
+      if (modifiedSheets.length === 1) {
+        await saveClassSheet(room.roomId, modifiedSheets[0], user);
+      } else {
+        await batchSaveAllClassSheets(room.roomId, modifiedSheets, user);
+      }
+
+      const crossClassNote =
+        modifiedSheets.length > 1 ? ' (함께배정 학생 포함)' : '';
+      if (onlyUnassigned) {
+        onNotify(
+          `기존 ${targetClassNumber}반 미배정 ${prevUnassignedCount}명을 균등 편성했습니다.${crossClassNote}`,
+        );
+      } else {
+        onNotify(
+          `기존 ${targetClassNumber}반 전체(${targetSheet.students.length}명)를 ${getNewClassRangeLabel(
+            room.nextClassCount,
+          )}에 균등 편성했습니다.${crossClassNote}`,
+        );
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? `${targetClassNumber}반 자동 편성 실패: ${err.message}`
+          : `${targetClassNumber}반 자동 편성에 실패했습니다.`,
       );
     } finally {
       setBusy(false);
@@ -1662,9 +1742,25 @@ export function GradeDashboardView({
                               </span>
                             )}
                           </div>
-                          <span className="text-2xs font-mono-num text-[var(--color-text-secondary)] shrink-0">
-                            {group.totalUnassigned}명
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-2xs font-mono-num text-[var(--color-text-secondary)]">
+                              {group.totalUnassigned}명
+                            </span>
+                            {group.totalUnassigned > 0 && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleAutoAssignSingleClass(group.classNumber, true)
+                                }
+                                title={`기존 ${group.classNumber}반 미배정 ${group.totalUnassigned}명 자동 균등 편성`}
+                                className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 disabled:opacity-40 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                              >
+                                <Wand2 className="w-3 h-3" />
+                                편성
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         <div className="max-h-[clamp(12rem,28vh,20rem)] overflow-y-auto divide-y divide-[var(--color-border-subtle)]">
@@ -1765,10 +1861,39 @@ export function GradeDashboardView({
                       {sheet.teacherName || ''}
                     </span>
                   </div>
-                  <span className="text-2xs font-mono-num text-[var(--color-text-secondary)] shrink-0">
-                    {studentsInSheet.length}명
-                    {unassignedInSheet > 0 ? ` · 미배정 ${unassignedInSheet}` : ''}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-2xs font-mono-num text-[var(--color-text-secondary)]">
+                      {studentsInSheet.length}명
+                      {unassignedInSheet > 0 ? ` · 미배정 ${unassignedInSheet}` : ''}
+                    </span>
+                    {sheet.students.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleAutoAssignSingleClass(
+                            sheet.classNumber,
+                            unassignedInSheet > 0 && unassignedInSheet < sheet.students.length,
+                          )
+                        }
+                        title={
+                          unassignedInSheet > 0 && unassignedInSheet < sheet.students.length
+                            ? `기존 ${sheet.classNumber}반 미배정 ${unassignedInSheet}명만 균등 편성 (기존 배정 유지)`
+                            : unassignedInSheet === sheet.students.length
+                              ? `기존 ${sheet.classNumber}반 전체(${sheet.students.length}명) 자동 균등 편성`
+                              : `기존 ${sheet.classNumber}반 학생만 다시 균등 편성 (다른 반 배정 유지)`
+                        }
+                        className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 disabled:opacity-40 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        {unassignedInSheet > 0 && unassignedInSheet < sheet.students.length
+                          ? '미배정 편성'
+                          : unassignedInSheet === 0
+                            ? '재편성'
+                            : '자동편성'}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="divide-y divide-[var(--color-border-subtle)] max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto">

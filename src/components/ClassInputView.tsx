@@ -14,10 +14,13 @@ import {
   Search,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
   getGradeLabel,
+  getNewClassLabel,
+  getNewClassRangeLabel,
   getStudentRosterFields,
   hasTransferNote,
   isTransferStudent,
@@ -29,6 +32,7 @@ import {
   type StudentRecord,
 } from '../types/classAssignment';
 import {
+  autoAssignSingleClass,
   cleanCellText,
   matchesSeparationTarget,
   parsePastedStudents,
@@ -135,6 +139,20 @@ export function ClassInputView({
     }
   };
 
+  const [showAssignmentCol, setShowAssignmentCol] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('sindong_show_assignment_col') === 'true';
+  });
+  const [assignmentFilterClass, setAssignmentFilterClass] = useState<number | 'all' | 'unassigned'>('all');
+
+  const handleToggleAssignmentCol = (checked: boolean) => {
+    setShowAssignmentCol(checked);
+    if (!checked) setAssignmentFilterClass('all');
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('sindong_show_assignment_col', String(checked));
+    }
+  };
+
   // Modals & confirmations
   const [editingTagStudentId, setEditingTagStudentId] = useState<string | null>(null);
   const [editingRelation, setEditingRelation] = useState<{
@@ -181,6 +199,7 @@ export function ClassInputView({
     setEditingTagStudentId(null);
     setEditingRelation(null);
     setConfirmResetClassOpen(false);
+    setAssignmentFilterClass('all');
     loadedClassKeyRef.current = `${room.roomId}:${selectedClass}`;
     loadedSigRef.current = remoteSig;
   };
@@ -595,6 +614,126 @@ export function ClassInputView({
     );
   };
 
+  const handleLocalAssignStudent = (studentId: string, targetNewClass: number) => {
+    // Collect transitive 함께배정 partners inside current draftStudents
+    const normalized = draftStudents.map((s) => ({ ...s, currentClass: selectedClass }));
+    const byId = new Map(normalized.map((s) => [s.id, s]));
+    const adj = new Map<string, Set<string>>();
+    normalized.forEach((s) => adj.set(s.id, new Set()));
+
+    for (const s of normalized) {
+      for (const t of s.togetherTargets ?? []) {
+        const match = normalized.find((o) => o.id !== s.id && matchesSeparationTarget(o, t));
+        if (match) {
+          adj.get(s.id)?.add(match.id);
+          adj.get(match.id)?.add(s.id);
+        }
+      }
+      for (const p of analysis.togetherPartnersByStudentId[s.id] ?? []) {
+        if (byId.has(p.id)) {
+          adj.get(s.id)?.add(p.id);
+          adj.get(p.id)?.add(s.id);
+        }
+      }
+    }
+
+    const groupIds = new Set<string>([studentId]);
+    const queue = [studentId];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const nxt of adj.get(curr) ?? []) {
+        if (!groupIds.has(nxt)) {
+          groupIds.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+
+    setDraftStudents((prev) =>
+      prev.map((s) => (groupIds.has(s.id) ? { ...s, assignedClass: targetNewClass } : s)),
+    );
+    setIsDirty(true);
+
+    if (groupIds.size > 1) {
+      const names = Array.from(groupIds)
+        .map((id) => byId.get(id)?.name.trim())
+        .filter(Boolean)
+        .join(', ');
+      onNotify(
+        `${names || `${groupIds.size}명`} → ${getNewClassLabel(targetNewClass)} 함께배정 지정 (저장 시 반영)`,
+      );
+    }
+  };
+
+  const handleLocalClassAutoAssign = (onlyUnassigned: boolean) => {
+    const normalizedDrafts = buildNormalizedDrafts().map((s) => ({
+      ...s,
+      currentClass: selectedClass,
+    }));
+
+    if (normalizedDrafts.length === 0) {
+      onNotify('먼저 학생 명부를 입력해 주세요.');
+      return;
+    }
+
+    const unassignedCount = normalizedDrafts.filter(
+      (s) =>
+        !s.assignedClass ||
+        s.assignedClass < 1 ||
+        s.assignedClass > room.nextClassCount,
+    ).length;
+
+    if (onlyUnassigned && unassignedCount === 0) {
+      onNotify('모든 학생의 배정반이 이미 지정되어 있습니다. 전체 재편성을 이용해 주세요.');
+      return;
+    }
+
+    const syntheticSheets: ClassSheet[] = sheets.map((sh) =>
+      sh.classNumber === selectedClass
+        ? {
+            ...sh,
+            teacherName: draftTeacher.trim(),
+            students: normalizedDrafts,
+          }
+        : sh,
+    );
+
+    const assignedSheets = autoAssignSingleClass(
+      syntheticSheets,
+      selectedClass,
+      room.nextClassCount,
+      room.maxStudentsPerClass,
+      { onlyUnassigned },
+    );
+
+    const updatedSheet = assignedSheets.find((sh) => sh.classNumber === selectedClass);
+    if (!updatedSheet) return;
+
+    setDraftStudents(updatedSheet.students.map(hydrateStudent));
+    setIsDirty(true);
+    setAssignmentFilterClass('all');
+    handleToggleAssignmentCol(true);
+
+    if (onlyUnassigned) {
+      onNotify(
+        `${selectedClass}반 미배정 ${unassignedCount}명을 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
+      );
+    } else {
+      onNotify(
+        `${selectedClass}반 전체(${normalizedDrafts.length}명)를 ${getNewClassRangeLabel(
+          room.nextClassCount,
+        )}에 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
+      );
+    }
+  };
+
+  const handleClearLocalAssignments = () => {
+    setDraftStudents((prev) => prev.map((s) => ({ ...s, assignedClass: 0 })));
+    setIsDirty(true);
+    setAssignmentFilterClass('all');
+    onNotify(`${selectedClass}반 가배정 내역을 비웠습니다. (저장 시 반영)`);
+  };
+
   const handleApplyPaste = () => {
     if (pastePreview.students.length === 0) {
       onNotify('붙여넣기 데이터에서 학생 정보를 인식하지 못했습니다.');
@@ -797,6 +936,44 @@ export function ClassInputView({
   const maleCount = draftStudents.filter((s) => s.gender === '남').length;
   const femaleCount = draftStudents.filter((s) => s.gender === '여').length;
   const transferCount = draftStudents.filter(isTransferStudent).length;
+
+  const localAssignmentSummary = useMemo(() => {
+    const perClass = Array.from({ length: room.nextClassCount }, (_, idx) => {
+      const classNum = idx + 1;
+      const members = draftStudents.filter((s) => s.assignedClass === classNum);
+      return {
+        classNum,
+        label: getNewClassLabel(classNum),
+        total: members.length,
+        male: members.filter((s) => s.gender === '남').length,
+        female: members.filter((s) => s.gender === '여').length,
+      };
+    });
+    const unassignedCount = draftStudents.filter(
+      (s) =>
+        !s.assignedClass ||
+        s.assignedClass < 1 ||
+        s.assignedClass > room.nextClassCount,
+    ).length;
+    return {
+      perClass,
+      unassignedCount,
+      assignedCount: draftStudents.length - unassignedCount,
+    };
+  }, [draftStudents, room.nextClassCount]);
+
+  const visibleDraftStudents = useMemo(() => {
+    if (!showAssignmentCol || assignmentFilterClass === 'all') return draftStudents;
+    if (assignmentFilterClass === 'unassigned') {
+      return draftStudents.filter(
+        (s) =>
+          !s.assignedClass ||
+          s.assignedClass < 1 ||
+          s.assignedClass > room.nextClassCount,
+      );
+    }
+    return draftStudents.filter((s) => s.assignedClass === assignmentFilterClass);
+  }, [draftStudents, showAssignmentCol, assignmentFilterClass, room.nextClassCount]);
 
   const cellInputClass =
     'w-full h-[var(--control-h)] px-[var(--cell-px)] rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 transition-colors duration-150';
@@ -1008,23 +1185,172 @@ export function ClassInputView({
       {/* Editable Roster Table with Responsive Sticky Name (and Number on md+) */}
       <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden">
         <div className="px-4 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] flex flex-wrap items-center justify-between gap-2 text-2xs text-[var(--color-text-secondary)]">
-          <label className="inline-flex items-center gap-1.5 text-[var(--color-text-primary)] font-medium cursor-pointer select-none whitespace-nowrap">
-            <input
-              type="checkbox"
-              checked={showPlaceholders}
-              onChange={(e) => handleTogglePlaceholders(e.target.checked)}
-              className="w-3.5 h-3.5 rounded accent-[#0062CC] cursor-pointer"
-            />
-            <span>입력 안내 문자 표시</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 text-[var(--color-text-primary)] font-medium cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={showPlaceholders}
+                onChange={(e) => handleTogglePlaceholders(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#0062CC] cursor-pointer"
+              />
+              <span>입력 안내 문자 표시</span>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 text-[var(--color-text-primary)] font-medium cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={showAssignmentCol}
+                onChange={(e) => handleToggleAssignmentCol(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#0062CC] cursor-pointer"
+              />
+              <span>배정반 지정 표시</span>
+              {localAssignmentSummary.assignedCount > 0 && (
+                <span className="font-mono-num text-[var(--color-primary)]">
+                  ({localAssignmentSummary.assignedCount}/{draftStudents.length})
+                </span>
+              )}
+            </label>
+
+            <button
+              type="button"
+              disabled={saving || draftStudents.length === 0}
+              onClick={() =>
+                handleLocalClassAutoAssign(
+                  localAssignmentSummary.unassignedCount > 0 &&
+                    localAssignmentSummary.unassignedCount < draftStudents.length,
+                )
+              }
+              title={
+                localAssignmentSummary.unassignedCount > 0 &&
+                localAssignmentSummary.unassignedCount < draftStudents.length
+                  ? `${selectedClass}반 미배정 ${localAssignmentSummary.unassignedCount}명 균등 가배정`
+                  : `${selectedClass}반 학생을 ${getNewClassRangeLabel(room.nextClassCount)}에 균등 가배정`
+              }
+              className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 disabled:opacity-40 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+            >
+              <Wand2 className="w-3 h-3" />
+              {localAssignmentSummary.unassignedCount > 0 &&
+              localAssignmentSummary.unassignedCount < draftStudents.length
+                ? '미배정 자동편성'
+                : localAssignmentSummary.unassignedCount === 0 && draftStudents.length > 0
+                  ? '우리 반 재편성'
+                  : '우리 반 자동편성'}
+            </button>
+          </div>
           <span>남/여 버튼 클릭으로 성별 전환</span>
         </div>
 
+        {showAssignmentCol && draftStudents.length > 0 && (
+          <div className="px-4 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] flex flex-wrap items-center justify-between gap-2 text-2xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[var(--color-text-secondary)] mr-0.5 whitespace-nowrap">
+                가배정 현황
+              </span>
+              <button
+                type="button"
+                onClick={() => setAssignmentFilterClass('all')}
+                className={`h-6 px-2 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                  assignmentFilterClass === 'all'
+                    ? 'bg-[#0062CC] text-white'
+                    : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                전체 {draftStudents.length}
+              </button>
+              {localAssignmentSummary.perClass.map((cls) => (
+                <button
+                  key={cls.classNum}
+                  type="button"
+                  onClick={() =>
+                    setAssignmentFilterClass((prev) =>
+                      prev === cls.classNum ? 'all' : cls.classNum,
+                    )
+                  }
+                  className={`h-6 px-2 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                    assignmentFilterClass === cls.classNum
+                      ? 'bg-[#0062CC] text-white'
+                      : cls.total > 0
+                        ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)] hover:bg-[#0062CC]/18'
+                        : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-muted)]'
+                  }`}
+                >
+                  {cls.label} {cls.total}
+                  {cls.total > 0 && (
+                    <span className="opacity-80 ml-1">
+                      ({cls.male}/{cls.female})
+                    </span>
+                  )}
+                </button>
+              ))}
+              {localAssignmentSummary.unassignedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAssignmentFilterClass((prev) =>
+                      prev === 'unassigned' ? 'all' : 'unassigned',
+                    )
+                  }
+                  className={`h-6 px-2 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                    assignmentFilterClass === 'unassigned'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-amber-500/12 text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'
+                  }`}
+                >
+                  미배정 {localAssignmentSummary.unassignedCount}
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {localAssignmentSummary.unassignedCount > 0 &&
+                localAssignmentSummary.unassignedCount < draftStudents.length && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleLocalClassAutoAssign(true)}
+                    className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                  >
+                    <Wand2 className="w-3 h-3" />
+                    미배정만 편성
+                  </button>
+                )}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleLocalClassAutoAssign(false)}
+                className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-2xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+              >
+                <Wand2 className="w-3 h-3 text-[var(--color-primary)]" />
+                {localAssignmentSummary.unassignedCount === draftStudents.length
+                  ? '자동 균등 편성'
+                  : '전체 재편성'}
+              </button>
+              {localAssignmentSummary.assignedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleClearLocalAssignments}
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-[var(--color-border)] hover:border-red-500/40 hover:text-[var(--color-danger)] text-2xs font-medium text-[var(--color-text-secondary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                >
+                  배정 비우기
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="overflow-x-auto max-h-[clamp(24rem,68vh,48rem)] overflow-y-auto">
-          <table className="w-full text-left border-collapse min-w-[1340px] md:min-w-[1380px]">
+          <table
+            className={`w-full text-left border-collapse ${
+              showAssignmentCol
+                ? 'min-w-[1440px] md:min-w-[1480px]'
+                : 'min-w-[1340px] md:min-w-[1380px]'
+            }`}
+          >
             <colgroup>
               <col className="w-[52px]" />
               <col className="w-[136px] md:w-[176px]" />
+              {showAssignmentCol && <col className="w-[92px]" />}
               <col style={{ width: '148px' }} />
               <col style={{ width: '104px' }} />
               <col style={{ width: '108px' }} />
@@ -1043,9 +1369,20 @@ export function ClassInputView({
                 <th className="md:sticky md:left-0 md:z-30 bg-[var(--color-surface-subtle)] py-[var(--cell-py)] px-1 text-center whitespace-nowrap">
                   번호
                 </th>
-                <th className="sticky left-0 md:left-[52px] z-30 bg-[var(--color-surface-subtle)] shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">
+                <th
+                  className={`sticky left-0 md:left-[52px] z-30 bg-[var(--color-surface-subtle)] ${
+                    showAssignmentCol
+                      ? 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:shadow-none'
+                      : 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)]'
+                  } py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap`}
+                >
                   학생명
                 </th>
+                {showAssignmentCol && (
+                  <th className="md:sticky md:left-[228px] md:z-30 bg-[var(--color-surface-subtle)] md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1.5 text-center whitespace-nowrap">
+                    신배정반
+                  </th>
+                )}
                 <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">주소(아파트)</th>
                 <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">번지(동/호)</th>
                 <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">동거학생</th>
@@ -1063,7 +1400,7 @@ export function ClassInputView({
             <tbody className="divide-y divide-[var(--color-border-subtle)] text-xs">
               {draftStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="py-14 px-4 text-center">
+                  <td colSpan={showAssignmentCol ? 15 : 14} className="py-14 px-4 text-center">
                     <FileSpreadsheet className="w-8 h-8 mx-auto text-[var(--color-text-muted)] mb-2.5" />
                     <p className="text-sm font-semibold text-[var(--color-text-primary)]">
                       {selectedClass}반 학생 명부가 비어 있습니다
@@ -1099,8 +1436,23 @@ export function ClassInputView({
                     </div>
                   </td>
                 </tr>
+              ) : visibleDraftStudents.length === 0 ? (
+                <tr>
+                  <td colSpan={showAssignmentCol ? 15 : 14} className="py-10 px-4 text-center">
+                    <p className="text-xs text-[var(--color-text-secondary)]">
+                      선택한 배정반 조건에 해당하는 학생이 없습니다.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setAssignmentFilterClass('all')}
+                      className="mt-2 inline-flex items-center h-7 px-3 rounded-md bg-[var(--color-primary-soft)] text-2xs font-semibold text-[var(--color-primary)] cursor-pointer"
+                    >
+                      전체 학생 보기
+                    </button>
+                  </td>
+                </tr>
               ) : (
-                draftStudents.map((student) => {
+                visibleDraftStudents.map((student) => {
                   const isHomonym =
                     student.name.trim().length > 0 &&
                     analysis.homonymNames.has(student.name.trim());
@@ -1143,7 +1495,11 @@ export function ClassInputView({
 
                       {/* 2. 학생명 (Sticky) */}
                       <td
-                        className={`sticky left-0 md:left-[52px] z-10 ${stickyCellBg} shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 transition-colors duration-150`}
+                        className={`sticky left-0 md:left-[52px] z-10 ${stickyCellBg} ${
+                          showAssignmentCol
+                            ? 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:shadow-none'
+                            : 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)]'
+                        } py-[var(--cell-py)] px-1 transition-colors duration-150`}
                       >
                         <div className="flex items-center gap-1 min-w-0">
                           <input
@@ -1184,6 +1540,39 @@ export function ClassInputView({
                           )}
                         </div>
                       </td>
+
+                      {/* 2-b. 신배정반 (Optional Sticky Pre-Assignment Column) */}
+                      {showAssignmentCol && (
+                        <td
+                          className={`md:sticky md:left-[228px] md:z-10 ${stickyCellBg} md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 text-center transition-colors duration-150`}
+                        >
+                          <select
+                            aria-label={`${student.name || '학생'} 신배정반 선택`}
+                            value={
+                              student.assignedClass >= 1 &&
+                              student.assignedClass <= room.nextClassCount
+                                ? student.assignedClass
+                                : 0
+                            }
+                            onChange={(e) =>
+                              handleLocalAssignStudent(student.id, Number(e.target.value))
+                            }
+                            className={`w-full h-7 pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
+                              student.assignedClass >= 1 &&
+                              student.assignedClass <= room.nextClassCount
+                                ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)] border border-[#0062CC]/25'
+                                : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] border border-transparent'
+                            }`}
+                          >
+                            <option value={0}>미배정</option>
+                            {Array.from({ length: room.nextClassCount }, (_, i) => (
+                              <option key={i + 1} value={i + 1}>
+                                {getNewClassLabel(i + 1)}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      )}
 
                       {/* 3. 주소(아파트) */}
                       <td className="py-[var(--cell-py)] px-1">
