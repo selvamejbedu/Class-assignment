@@ -82,6 +82,8 @@
     /* Semantic Design Tokens — Light Mode */
     --color-primary: #0062cc;
     --color-primary-hover: #004fa6;
+    --color-primary-solid: #0062cc;
+    --color-primary-solid-hover: #004fa6;
     --color-primary-soft: rgba(0, 98, 204, 0.1);
     --color-bg-canvas: #f5f5f7;
     --color-bg-sidebar: #efeff2;
@@ -106,6 +108,8 @@
     /* Semantic Design Tokens — Dark Mode */
     --color-primary: #4da3ff;
     --color-primary-hover: #6eb5ff;
+    --color-primary-solid: #2563eb;
+    --color-primary-solid-hover: #1d4ed8;
     --color-primary-soft: rgba(77, 163, 255, 0.16);
     --color-bg-canvas: #18181b;
     --color-bg-sidebar: #202024;

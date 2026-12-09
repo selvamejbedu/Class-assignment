@@ -86,7 +86,7 @@ export function AssignmentPlanModal({
       setMaxStudentsText(String(editingPlan.maxStudentsPerClass));
     } else {
       const suggestedCount = defaultNextClassCount;
-      setLabel(`비상 ${slotNum}안 (${suggestedCount}학급)`);
+      setLabel(`${slotNum}안 (${suggestedCount}학급)`);
       setHasManualLabel(false);
       setNextClassCountText(String(suggestedCount));
       setMaxStudentsText(String(defaultMaxStudentsPerClass));
@@ -156,14 +156,7 @@ export function AssignmentPlanModal({
     if (mode === 'create' && !hasManualLabel) {
       const n = Number.parseInt(clean, 10);
       if (Number.isFinite(n) && n >= 1 && n <= 12) {
-        const diff = n - defaultNextClassCount;
-        const suffix =
-          diff < 0
-            ? `${n}학급 감축`
-            : diff > 0
-              ? `${n}학급 증설`
-              : `${n}학급`;
-        setLabel(`비상 ${slotNum}안 (${suffix})`.slice(0, 40));
+        setLabel(`${slotNum}안 (${n}학급)`.slice(0, 40));
       }
     }
   };
@@ -171,7 +164,7 @@ export function AssignmentPlanModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanLabel =
-      label.trim().slice(0, 40) || `비상 ${slotNum}안 (${parsedNextClassCount}학급)`;
+      label.trim().slice(0, 40) || `${slotNum}안 (${parsedNextClassCount}학급)`;
     if (mode === 'create') {
       await onSubmitCreate({
         planId: targetSlot,
@@ -252,8 +245,8 @@ export function AssignmentPlanModal({
                 setLabel(e.target.value);
                 setHasManualLabel(true);
               }}
-              placeholder={`예: 비상 ${slotNum}안 (3학급 감축)`}
-              className="w-full h-10 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC]"
+              placeholder={`예: ${slotNum}안 (${defaultNextClassCount}학급)`}
+              className="w-full h-10 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)]"
             />
           </div>
 
@@ -263,7 +256,7 @@ export function AssignmentPlanModal({
                 htmlFor="plan-next-class-count"
                 className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
               >
-                신학년도 반 수 (1~12)
+                신학년도 학급 수 (1~12)
               </label>
               <div className="relative">
                 <input
@@ -273,10 +266,10 @@ export function AssignmentPlanModal({
                   value={nextClassCountText}
                   onChange={(e) => handleClassCountChange(e.target.value)}
                   onBlur={() => setNextClassCountText(String(parsedNextClassCount))}
-                  className="w-full h-10 pl-3 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm font-mono-num text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC]"
+                  className="w-full h-10 pl-3 pr-11 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm font-mono-num text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)]"
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
-                  반
+                  학급
                 </span>
               </div>
             </div>
@@ -298,7 +291,7 @@ export function AssignmentPlanModal({
                     setMaxStudentsText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
                   }
                   onBlur={() => setMaxStudentsText(String(parsedMaxStudents))}
-                  className="w-full h-10 pl-3 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm font-mono-num text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC]"
+                  className="w-full h-10 pl-3 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm font-mono-num text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)]"
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
                   명
@@ -328,7 +321,7 @@ export function AssignmentPlanModal({
                     name="planStartMode"
                     checked={startMode === 'auto'}
                     onChange={() => setStartMode('auto')}
-                    className="mt-0.5 accent-[#0062CC]"
+                    className="mt-0.5 accent-[var(--color-primary-solid)]"
                   />
                   <div className="text-xs">
                     <div className="font-semibold text-[var(--color-text-primary)]">
@@ -346,7 +339,7 @@ export function AssignmentPlanModal({
                     name="planStartMode"
                     checked={startMode === 'copy'}
                     onChange={() => setStartMode('copy')}
-                    className="mt-0.5 accent-[#0062CC]"
+                    className="mt-0.5 accent-[var(--color-primary-solid)]"
                   />
                   <div className="text-xs">
                     <div className="font-semibold text-[var(--color-text-primary)]">
@@ -370,7 +363,7 @@ export function AssignmentPlanModal({
                     name="planStartMode"
                     checked={startMode === 'empty'}
                     onChange={() => setStartMode('empty')}
-                    className="mt-0.5 accent-[#0062CC]"
+                    className="mt-0.5 accent-[var(--color-primary-solid)]"
                   />
                   <div className="text-xs">
                     <div className="font-semibold text-[var(--color-text-primary)]">
@@ -387,7 +380,7 @@ export function AssignmentPlanModal({
 
           {mode === 'edit' && overflowCountForEdit > 0 && (
             <div className="rounded-lg bg-amber-500/[0.08] border border-amber-500/25 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-              새 반 수({parsedNextClassCount}학급)를 초과하는 반에 배정된 학생{' '}
+              새 학급 수({parsedNextClassCount}학급)를 초과하는 반에 배정된 학생{' '}
               <strong className="font-mono-num">{overflowCountForEdit}명</strong>은 저장 시 자동으로 미배정 처리됩니다.
             </div>
           )}
@@ -419,7 +412,7 @@ export function AssignmentPlanModal({
               <button
                 type="submit"
                 disabled={busy}
-                className="h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-xs font-semibold text-white transition-colors duration-150 cursor-pointer"
+                className="h-9 px-4 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-xs font-semibold text-white transition-colors duration-150 cursor-pointer"
               >
                 {busy ? '저장 중...' : mode === 'create' ? '편성안 만들기' : '설정 저장'}
               </button>

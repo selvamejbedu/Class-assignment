@@ -3,7 +3,6 @@ import type { User } from 'firebase/auth';
 import {
   ArrowRight,
   KeyRound,
-  Link2,
   LogOut,
   Moon,
   Plus,
@@ -128,6 +127,7 @@ export function RoomGateway({
   const joinSchoolInputRef = useRef<HTMLInputElement | null>(null);
   const joinPasscodeInputRef = useRef<HTMLInputElement | null>(null);
   const hasEditedSchoolRef = useRef(false);
+  const hasEditedPasscodeRef = useRef(false);
 
   useEffect(() => {
     if (!hasEditedSchoolRef.current && !createSchoolName && userRooms[0]?.schoolName) {
@@ -190,6 +190,7 @@ export function RoomGateway({
         ) &&
         !existingIds.has(buildLegacyRoomId(parsedCreateYear, createGrade, code))
       ) {
+        hasEditedPasscodeRef.current = true;
         setCreatePasscode(code);
         setExistingRoomConflict(null);
         setErrorMsg(null);
@@ -197,6 +198,7 @@ export function RoomGateway({
       }
     }
     const fallback = String(Math.floor(1000 + Math.random() * 9000));
+    hasEditedPasscodeRef.current = true;
     setCreatePasscode(fallback);
     setExistingRoomConflict(null);
     setErrorMsg(null);
@@ -252,7 +254,7 @@ export function RoomGateway({
 
     const cleanedJoinSchool = normalizeSchoolName(joinSchoolName);
     if (!cleanedJoinSchool) {
-      setErrorMsg('초등학교 이름을 입력해 주세요.');
+      setErrorMsg('학교명을 입력해 주세요.');
       joinSchoolInputRef.current?.focus();
       return;
     }
@@ -314,11 +316,11 @@ export function RoomGateway({
     setExistingRoomConflict(null);
     const cleanedSchoolName = createSchoolName.trim();
     if (!cleanedSchoolName) {
-      setErrorMsg('학교 이름을 입력해 주세요.');
+      setErrorMsg('학교명을 입력해 주세요.');
       return;
     }
     if (!/^[0-9]{4}$/.test(createPasscode)) {
-      setErrorMsg('4자리 숫자 비밀번호를 입력해 주세요.');
+      setErrorMsg('4자리 숫자 입장 코드를 입력해 주세요.');
       return;
     }
 
@@ -402,16 +404,6 @@ export function RoomGateway({
     }
   };
 
-  const applyStandardPreset = () => {
-    setCreateYearText(String(currentYear));
-    setCreateGrade(5);
-    setCreatePasscode(String(currentYear));
-    setMaxStudentsText('25');
-    setClassCountText('4');
-    setNextClassCountText('4');
-    setTeachers(['', '', '', '', '', '']);
-  };
-
   const syncTeachersCount = (count: number) => {
     setTeachers((prev) => {
       const next = [...prev];
@@ -463,7 +455,7 @@ export function RoomGateway({
   };
 
   const inputClass =
-    'w-full h-10 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150';
+    'w-full h-10 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150';
 
   return (
     <div className="min-h-screen bg-[var(--color-bg-canvas)] flex items-center justify-center p-4 sm:p-8">
@@ -501,7 +493,7 @@ export function RoomGateway({
                   className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.08] text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  {user.isAnonymous ? '세션 종료' : '로그아웃'}
+                  {user.isAnonymous ? '나가기' : '로그아웃'}
                 </button>
               </>
             )}
@@ -513,7 +505,7 @@ export function RoomGateway({
           {/* Left Panel: Brand & Joined Rooms */}
           <div className="lg:col-span-5 bg-[var(--color-bg-sidebar)] p-6 sm:p-8 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-[var(--color-border-subtle)]">
             <div>
-              <div className="w-11 h-11 rounded-xl bg-[#0062CC] text-white flex items-center justify-center mb-5">
+              <div className="w-11 h-11 rounded-xl bg-[var(--color-primary-solid)] text-white flex items-center justify-center mb-5">
                 <School className="w-5 h-5" />
               </div>
 
@@ -533,27 +525,8 @@ export function RoomGateway({
                 )}
               </h1>
               <p className="mt-2.5 text-sm text-[var(--color-text-muted)] leading-relaxed">
-                초등학교 이름과 학년도·학년·4자리 코드 확인으로 실시간 명부 입력, 자동 균등 편성, 제출서류 출력을 한 곳에서 처리합니다.
+                학년별 실시간 명부 입력 · 균등 편성 · 서류 출력
               </p>
-
-              <div className="mt-6 pt-5 border-t border-[var(--color-border-subtle)] space-y-2.5 text-xs text-[var(--color-text-secondary)]">
-                <div className="flex items-start gap-2.5">
-                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">01</span>
-                  <span>개설자(학년부장)가 학년 방 개설 후 초대 링크 공유</span>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">02</span>
-                  <span>담임교사는 초등학교 이름 · 연도 · 학년 · 코드 일치 시 입장</span>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">03</span>
-                  <span>동명이인 · 분리요청 검증 및 실시간 반 조정</span>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">04</span>
-                  <span>제출서류 · 학생명부 Excel · Word · PDF 출력</span>
-                </div>
-              </div>
             </div>
 
             {/* Owned & Joined Rooms list */}
@@ -582,7 +555,7 @@ export function RoomGateway({
                     {userRooms.map((rm) => (
                       <div
                         key={rm.roomId}
-                        className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-[#0062CC]/45 transition-colors duration-150"
+                        className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-[var(--color-primary)]/45 transition-colors duration-150"
                       >
                         <button
                           type="button"
@@ -608,8 +581,8 @@ export function RoomGateway({
                             {rm.schoolName} · {rm.role === 'owner' ? '개설자' : '담임교사'}
                             {typeof rm.classCount === 'number'
                               ? rm.nextClassCount && rm.nextClassCount !== rm.classCount
-                                ? ` · ${rm.classCount}→${rm.nextClassCount}반`
-                                : ` · ${rm.classCount}반`
+                                ? ` · ${rm.classCount}→${rm.nextClassCount}학급`
+                                : ` · ${rm.classCount}학급`
                               : ''}
                           </div>
                         </button>
@@ -710,7 +683,7 @@ export function RoomGateway({
                         type="button"
                         disabled={submitting}
                         onClick={() => void handleGoogleSignIn()}
-                        className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                       >
                         Google 계정으로 로그인하기
                       </button>
@@ -721,7 +694,7 @@ export function RoomGateway({
                           type="button"
                           disabled={submitting}
                           onClick={() => void handleEnterConflictingRoom()}
-                          className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                         >
                           <ArrowRight className="w-3.5 h-3.5" />
                           기존 방 바로 입장
@@ -732,7 +705,7 @@ export function RoomGateway({
                           onClick={generateFreshPasscode}
                           className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-[var(--color-text-primary)] text-xs font-medium transition-colors duration-150 cursor-pointer"
                         >
-                          새 비밀번호 자동 생성
+                          다른 입장 코드 생성
                         </button>
                       </div>
                     )}
@@ -741,27 +714,15 @@ export function RoomGateway({
 
                 {mode === 'join' ? (
                   <form onSubmit={handleJoinSubmit} className="space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
-                        {inviteTarget
-                          ? `${inviteTarget.year}학년도 ${getGradeLabel(inviteTarget.grade)} 입장`
-                          : '학년 작업방 입장'}
-                      </h2>
-                      {inviteTarget ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)]">
-                          <Link2 className="w-3.5 h-3.5" />
-                          로그인 없이 바로 입장
-                        </span>
-                      ) : !user ? (
-                        <span className="text-xs text-[var(--color-text-muted)]">
-                          Google 로그인 불필요
-                        </span>
-                      ) : null}
-                    </div>
+                    <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
+                      {inviteTarget
+                        ? `${inviteTarget.year}학년도 ${getGradeLabel(inviteTarget.grade)} 입장`
+                        : '학년 작업방 입장'}
+                    </h2>
 
                     <div>
                       <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                        초등학교 이름
+                        학교명
                       </label>
                       <input
                         ref={joinSchoolInputRef}
@@ -823,7 +784,7 @@ export function RoomGateway({
 
                     <div>
                       <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                        4자리 입장 코드 (비밀번호)
+                        4자리 입장 코드
                       </label>
                       <input
                         ref={joinPasscodeInputRef}
@@ -836,7 +797,7 @@ export function RoomGateway({
                           setErrorMsg(null);
                         }}
                         placeholder="4자리 숫자 입력"
-                        className="w-full h-12 px-4 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-lg font-code tracking-[0.35em] text-center text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150"
+                        className="w-full h-12 px-4 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-lg font-code tracking-[0.35em] text-center text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150"
                         required
                       />
                     </div>
@@ -860,7 +821,7 @@ export function RoomGateway({
                     <button
                       type="submit"
                       disabled={submitting || !joinSchoolName.trim() || joinPasscode.length !== 4}
-                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       {submitting ? '일치 여부 확인 중...' : '초대 방 입장하기'}
                       <ArrowRight className="w-4 h-4" />
@@ -895,26 +856,16 @@ export function RoomGateway({
                       type="button"
                       disabled={submitting}
                       onClick={() => void handleGoogleSignIn()}
-                      className="mt-6 w-full h-11 inline-flex items-center justify-center gap-2.5 px-5 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                      className="mt-6 w-full h-11 inline-flex items-center justify-center gap-2.5 px-5 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       {submitting ? '로그인 확인 중...' : 'Google 계정으로 로그인'}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleCreateSubmit} className="space-y-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
-                        새 학년 방 개설
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={applyStandardPreset}
-                        title="현재 학년도 · 4개 반 · 정원 25명 표준값으로 초기화"
-                        className="px-2.5 h-8 rounded-lg text-xs font-medium text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        표준 설정 불러오기
-                      </button>
-                    </div>
+                    <h2 className="text-lg font-bold text-[var(--color-text-primary)]">
+                      새 학년 방 개설
+                    </h2>
 
                     <div>
                       <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
@@ -946,7 +897,9 @@ export function RoomGateway({
                           onChange={(e) => {
                             const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
                             setCreateYearText(raw);
-                            if (raw.length === 4) setCreatePasscode(raw);
+                            if (raw.length === 4 && !hasEditedPasscodeRef.current) {
+                              setCreatePasscode(raw);
+                            }
                           }}
                           onBlur={() =>
                             setCreateYearText(
@@ -975,7 +928,7 @@ export function RoomGateway({
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                          4자리 비밀번호
+                          4자리 입장 코드
                         </label>
                         <input
                           type="text"
@@ -983,6 +936,7 @@ export function RoomGateway({
                           maxLength={4}
                           value={createPasscode}
                           onChange={(e) => {
+                            hasEditedPasscodeRef.current = true;
                             setCreatePasscode(
                               e.target.value.replace(/[^0-9]/g, '').slice(0, 4),
                             );
@@ -1002,7 +956,7 @@ export function RoomGateway({
                           <strong className="font-semibold">
                             {matchedOwnRoom.academicYear}학년도 {getGradeLabel(matchedOwnRoom.grade)}
                           </strong>{' '}
-                          방과 같은 비밀번호입니다.
+                          방과 같은 입장 코드입니다.
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -1022,7 +976,7 @@ export function RoomGateway({
                             onClick={generateFreshPasscode}
                             className="px-2.5 h-7 rounded-lg bg-[var(--color-surface)] border border-amber-500/30 text-amber-900 dark:text-amber-100 hover:bg-amber-500/10 font-medium transition-colors cursor-pointer"
                           >
-                            다른 코드 생성
+                            다른 입장 코드 생성
                           </button>
                         </div>
                       </div>
@@ -1033,62 +987,77 @@ export function RoomGateway({
                         <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
                           최대정원
                         </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={maxStudentsText}
-                          onChange={(e) =>
-                            setMaxStudentsText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
-                          }
-                          onBlur={() =>
-                            setMaxStudentsText(String(clampInt(maxStudentsText, 1, 45, 25)))
-                          }
-                          className={`${inputClass} font-mono-num`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                          기존 반 수
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={classCountText}
-                          onChange={(e) => {
-                            const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
-                            setClassCountText(raw);
-                            const n = Number.parseInt(raw, 10);
-                            if (Number.isFinite(n) && n >= 1 && n <= 12) {
-                              setNextClassCountText(String(n));
-                              syncTeachersCount(n);
+                        <div className="relative">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={maxStudentsText}
+                            onChange={(e) =>
+                              setMaxStudentsText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
                             }
-                          }}
-                          onBlur={() => {
-                            const clamped = clampInt(classCountText, 1, 12, 4);
-                            setClassCountText(String(clamped));
-                            syncTeachersCount(clamped);
-                          }}
-                          className={`${inputClass} font-mono-num`}
-                        />
+                            onBlur={() =>
+                              setMaxStudentsText(String(clampInt(maxStudentsText, 1, 45, 25)))
+                            }
+                            className={`${inputClass} pl-3 pr-8 font-mono-num`}
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
+                            명
+                          </span>
+                        </div>
                       </div>
                       <div>
                         <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                          신학년도 반 수
+                          기존 학급 수
                         </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={nextClassCountText}
-                          onChange={(e) =>
-                            setNextClassCountText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
-                          }
-                          onBlur={() =>
-                            setNextClassCountText(
-                              String(clampInt(nextClassCountText, 1, 12, parsedClassCount)),
-                            )
-                          }
-                          className={`${inputClass} font-mono-num`}
-                        />
+                        <div className="relative">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={classCountText}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+                              setClassCountText(raw);
+                              const n = Number.parseInt(raw, 10);
+                              if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                                setNextClassCountText(String(n));
+                                syncTeachersCount(n);
+                              }
+                            }}
+                            onBlur={() => {
+                              const clamped = clampInt(classCountText, 1, 12, 4);
+                              setClassCountText(String(clamped));
+                              syncTeachersCount(clamped);
+                            }}
+                            className={`${inputClass} pl-3 pr-11 font-mono-num`}
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
+                            학급
+                          </span>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                          신학년도 학급 수
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={nextClassCountText}
+                            onChange={(e) =>
+                              setNextClassCountText(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))
+                            }
+                            onBlur={() =>
+                              setNextClassCountText(
+                                String(clampInt(nextClassCountText, 1, 12, parsedClassCount)),
+                              )
+                            }
+                            className={`${inputClass} pl-3 pr-11 font-mono-num`}
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
+                            학급
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -1097,16 +1066,16 @@ export function RoomGateway({
                         <label className="text-xs font-medium text-[var(--color-text-secondary)]">
                           담임교사 (선택)
                         </label>
-                        <span className="text-2xs text-[var(--color-text-muted)] flex items-center gap-1">
+                        <span className="text-2xs text-[var(--color-text-muted)] flex items-center gap-1 font-mono-num">
                           <Users className="w-3 h-3" />
-                          {parsedClassCount}개 반
+                          {parsedClassCount}학급
                         </span>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {Array.from({ length: parsedClassCount }, (_, idx) => (
                           <div
                             key={idx}
-                            className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] focus-within:ring-2 focus-within:ring-[#0062CC]/45 focus-within:border-[#0062CC] transition-colors duration-150"
+                            className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] focus-within:ring-2 focus-within:ring-[var(--color-primary)]/45 focus-within:border-[var(--color-primary)] transition-colors duration-150"
                           >
                             <span className="w-8 text-2xs font-mono-num text-[var(--color-text-muted)] whitespace-nowrap shrink-0">
                               {idx + 1}반
@@ -1133,7 +1102,7 @@ export function RoomGateway({
                     <button
                       type="submit"
                       disabled={submitting || !createSchoolName.trim() || createPasscode.length !== 4}
-                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                       {submitting

@@ -14,30 +14,19 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_CONSIDERATION_TAGS,
-  SHEET_USAGE_GUIDELINES,
   getGradeLabel,
-  type AssignmentPlan,
-  type AssignmentPlanId,
   type ClassSheet,
   type GradeRoom,
 } from '../types/classAssignment';
 import { batchSaveAllClassSheets, updateRoomConfig } from '../lib/roomService';
 import { generateSampleGradeSheets } from '../lib/assignmentEngine';
-import { AssignmentPlanBar } from './AssignmentPlanBar';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface SetupViewProps {
   room: GradeRoom;
   sheets: ClassSheet[];
   user: User;
-  plans: AssignmentPlan[];
-  activePlanId: AssignmentPlanId;
-  activePlan?: AssignmentPlan | null;
   deletingRoom?: boolean;
-  onSelectPlan: (planId: AssignmentPlanId) => void;
-  onRequestCreatePlan: () => void;
-  onRequestEditPlan: (plan: AssignmentPlan) => void;
-  onRequestDeletePlan: (plan: AssignmentPlan) => void;
   onNotify: (msg: string) => void;
   onGoToInput: () => void;
   onDeleteRoom: () => Promise<void>;
@@ -53,14 +42,7 @@ export function SetupView({
   room,
   sheets,
   user,
-  plans,
-  activePlanId,
-  activePlan = null,
   deletingRoom = false,
-  onSelectPlan,
-  onRequestCreatePlan,
-  onRequestEditPlan,
-  onRequestDeletePlan,
   onNotify,
   onGoToInput,
   onDeleteRoom,
@@ -245,14 +227,14 @@ export function SetupView({
 
   const handleCopyInvite = async () => {
     const inviteUrl = buildInviteUrl();
-    const text = `[${room.schoolName} ${room.academicYear}학년도 ${getGradeLabel(room.grade)} 학급편성]\n초대 링크: ${inviteUrl}\n초등학교 이름: ${room.schoolName}\n학년도/학년: ${room.academicYear}학년도 ${getGradeLabel(room.grade)}\n입장 코드: ${room.passcode}\n(초등학교 이름·연도·학년·코드가 모두 일치해야 입장 가능)`;
+    const text = `[${room.schoolName} ${room.academicYear}학년도 ${getGradeLabel(room.grade)} 학급편성]\n초대 링크: ${inviteUrl}\n학교명: ${room.schoolName}\n학년도/학년: ${room.academicYear}학년도 ${getGradeLabel(room.grade)}\n입장 코드: ${room.passcode}\n(학교명·연도·학년·입장 코드가 모두 일치해야 입장 가능)`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied('guide');
       onNotify('초대 링크와 입장 안내가 복사되었습니다.');
       setTimeout(() => setCopied('none'), 2000);
     } catch {
-      onNotify('복사에 실패했습니다. 링크와 비밀번호를 직접 공유해 주세요.');
+      onNotify('복사에 실패했습니다. 링크와 입장 코드를 직접 공유해 주세요.');
     }
   };
 
@@ -282,27 +264,25 @@ export function SetupView({
   const existingStudentCount = sheets.reduce((sum, sh) => sum + sh.students.length, 0);
 
   const formInputClass =
-    'w-full h-10 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150';
+    'w-full h-10 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150';
 
   return (
     <div className="w-full max-w-none space-y-5">
       {/* Top Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="font-display text-xl font-bold tracking-tight text-[var(--color-text-primary)]">
             학년 환경설정
           </h1>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)] mt-1">
-            <span>변경 후 저장하면 모든 담임 화면에 반영됩니다.</span>
-            {isDirty && (
-              <>
-                <span aria-hidden="true">·</span>
+          {(isDirty || hasRemoteUpdate) && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {isDirty && (
                 <span className="text-[var(--color-warning)] font-semibold">미저장</span>
-              </>
-            )}
-            {hasRemoteUpdate && (
-              <>
-                <span aria-hidden="true">·</span>
+              )}
+              {isDirty && hasRemoteUpdate && (
+                <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+              )}
+              {hasRemoteUpdate && (
                 <button
                   type="button"
                   onClick={syncFromRoom}
@@ -311,9 +291,9 @@ export function SetupView({
                   <RefreshCw className="w-3 h-3" />
                   외부 변경됨 · 불러오기
                 </button>
-              </>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -321,7 +301,7 @@ export function SetupView({
             type="button"
             disabled={saving}
             onClick={() => void handleSave()}
-            className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             {saving ? '저장 중...' : '환경설정 저장'}
@@ -346,47 +326,22 @@ export function SetupView({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void handleCopyInviteLink()}
-            className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--color-primary-soft)] hover:opacity-90 text-xs font-semibold text-[var(--color-primary)] transition-opacity duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => void handleCopyInvite()}
+            className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-xs font-semibold text-white transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {copied === 'link' ? <Check className="w-3.5 h-3.5 text-[var(--color-success)]" /> : <Link2 className="w-3.5 h-3.5" />}
-            {copied === 'link' ? '링크 복사됨' : '초대 링크 복사'}
+            {copied === 'guide' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            {copied === 'guide' ? '안내 복사됨' : '초대 안내 복사'}
           </button>
           <button
             type="button"
-            onClick={() => void handleCopyInvite()}
+            onClick={() => void handleCopyInviteLink()}
             className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {copied === 'guide' ? <Check className="w-3.5 h-3.5 text-[var(--color-success)]" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied === 'guide' ? '안내 복사됨' : '안내 문구 복사'}
+            {copied === 'link' ? <Check className="w-3.5 h-3.5 text-[var(--color-success)]" /> : <Link2 className="w-3.5 h-3.5 text-[var(--color-primary)]" />}
+            {copied === 'link' ? '링크 복사됨' : '링크 복사'}
           </button>
         </div>
       </div>
-
-      {/* Multi-Plan Bar (Create / Switch / Edit / Delete Emergency Plans) */}
-      <AssignmentPlanBar
-        plans={plans}
-        activePlanId={activePlanId}
-        defaultNextClassCount={room.nextClassCount}
-        defaultMaxStudentsPerClass={room.maxStudentsPerClass}
-        onSelectPlan={onSelectPlan}
-        onRequestCreate={onRequestCreatePlan}
-        onRequestEdit={onRequestEditPlan}
-        onRequestDelete={onRequestDeletePlan}
-      />
-
-      {/* Active Emergency Plan Clarification */}
-      {activePlan && (
-        <div className="bg-[var(--color-primary-soft)] rounded-xl border border-[#0062CC]/25 px-4 py-2.5 text-xs text-[var(--color-text-primary)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="font-semibold text-[var(--color-primary)]">
-            현재 비상안({activePlan.label}) 선택 중
-          </span>
-          <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
-          <span className="text-[var(--color-text-secondary)]">
-            아래 <strong>학급 기본 설정</strong>의 신학년도 반 수·최대정원은 <strong>기본안</strong> 기준이며, 비상안의 반 수({activePlan.nextClassCount}학급)·정원({activePlan.maxStudentsPerClass}명)은 위 <strong>편성안 설정</strong> 버튼에서 바로 수정할 수 있습니다.
-          </span>
-        </div>
-      )}
 
       {/* Main Two-Column Settings Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -478,17 +433,17 @@ export function SetupView({
                     setIsDirty(true);
                   }}
                   onBlur={handleClassCountBlur}
-                  className={`${formInputClass} pl-3 pr-8 font-mono-num disabled:opacity-60`}
+                  className={`${formInputClass} pl-3 pr-11 font-mono-num disabled:opacity-60`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
-                  반
+                  학급
                 </span>
               </div>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                신학년도 반 수
+                신학년도 학급 수
               </label>
               <div className="relative">
                 <input
@@ -504,10 +459,10 @@ export function SetupView({
                       String(clampInt(nextClassCountText, 1, 12, room.nextClassCount)),
                     )
                   }
-                  className={`${formInputClass} pl-3 pr-8 font-mono-num`}
+                  className={`${formInputClass} pl-3 pr-11 font-mono-num`}
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-text-muted)]">
-                  반
+                  학급
                 </span>
               </div>
             </div>
@@ -542,7 +497,7 @@ export function SetupView({
                       setIsDirty(true);
                     }}
                     placeholder="성명"
-                    className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150"
+                    className="flex-1 min-w-0 h-9 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150"
                   />
                 </div>
               ))}
@@ -602,7 +557,7 @@ export function SetupView({
                 }
               }}
               placeholder="새 항목 입력 (예: 알레르기, 통학버스)"
-              className="flex-1 h-9 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150"
+              className="flex-1 h-9 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150"
             />
             <button
               type="button"
@@ -616,70 +571,42 @@ export function SetupView({
         </div>
       </div>
 
-      {/* Compact Usage Steps */}
-      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-          {SHEET_USAGE_GUIDELINES.map((item) => (
-            <div key={item.step} className="space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-mono-num font-semibold text-[var(--color-primary)]">
-                  {item.step}.
-                </span>
-                <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
-                  {item.title}
-                </h3>
-              </div>
-              <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                {item.body}
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Owner-Only Testing / Sample Data Utility Strip */}
+      {/* Owner-Only Management Card */}
       {isOwner && (
-        <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-[var(--color-text-primary)]">
-              테스트용 샘플 명부 입력 (개설자 전용)
-            </div>
-            <p className="text-2xs text-[var(--color-text-muted)] mt-0.5">
-              시스템 사전 점검용 가상 학생 데이터를 {room.classCount}개 학급에 일괄 생성합니다. 기존 입력 데이터는 덮어씌워집니다.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={seeding}
-            onClick={() => setConfirmSeedOpen(true)}
-            className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-50 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Database className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-            {seeding ? '입력 중...' : '샘플 명부 채우기'}
-          </button>
-        </div>
-      )}
+        <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5 space-y-3.5">
+          <h2 className="text-sm font-bold text-[var(--color-text-primary)] pb-2.5 border-b border-[var(--color-border-subtle)]">
+            개설자 관리
+          </h2>
 
-      {/* Owner-Only Danger Zone: Permanent Room Deletion */}
-      {isOwner && (
-        <div className="bg-[var(--color-surface)] rounded-xl border border-red-500/30 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-[var(--color-danger)]">
-              학년 방 영구 삭제 (개설자 전용)
-            </div>
-            <p className="text-2xs text-[var(--color-text-muted)] mt-0.5">
-              {room.academicYear}학년도 {getGradeLabel(room.grade)} 방과 모든 반 학생 명부·배정 결과를 서버에서 완전히 삭제합니다. 삭제 후에는 복구할 수 없으며, 모든 참여자의 접근이 즉시 종료됩니다.
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <p className="text-xs text-[var(--color-text-secondary)]">
+              테스트용 샘플 명부를 {room.classCount}학급에 일괄 입력합니다. (기존 데이터 덮어쓰기)
             </p>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => setConfirmSeedOpen(true)}
+              className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-50 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+              {seeding ? '입력 중...' : '샘플 명부 채우기'}
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={deletingRoom || saving || seeding}
-            onClick={() => setConfirmDeleteRoomOpen(true)}
-            className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            {deletingRoom ? '삭제 중...' : '방 영구 삭제'}
-          </button>
+
+          <div className="pt-3 border-t border-[var(--color-border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <p className="text-xs text-[var(--color-danger)]">
+              {room.academicYear}학년도 {getGradeLabel(room.grade)} 방과 모든 명부·배정 데이터를 영구 삭제합니다.
+            </p>
+            <button
+              type="button"
+              disabled={deletingRoom || saving || seeding}
+              onClick={() => setConfirmDeleteRoomOpen(true)}
+              className="h-8 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {deletingRoom ? '삭제 중...' : '방 영구 삭제'}
+            </button>
+          </div>
         </div>
       )}
 

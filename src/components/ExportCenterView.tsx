@@ -3,7 +3,6 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
-  ArrowLeftRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -18,11 +17,11 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react';
 import {
-  NEW_CLASS_NAMES,
   getGradeLabel,
   getNewClassLabel,
   isTransferStudent,
@@ -242,8 +241,8 @@ export function ExportCenterView({
   const [customFormLabels, setCustomFormLabels] =
     useState<ExportFormLabelConfig>(loadSavedFormLabels);
   const [formOrder, setFormOrder] = useState<ExportFormType[]>(loadSavedFormOrder);
-  const [formReorderMode, setFormReorderMode] = useState(false);
-  const [formRenameMode, setFormRenameMode] = useState(false);
+  const [formSettingsOpen, setFormSettingsOpen] = useState(false);
+  const [formSettingsTab, setFormSettingsTab] = useState<'rename' | 'reorder'>('rename');
   const [renameDrafts, setRenameDrafts] = useState<Record<ExportFormType, string>>(() =>
     resolveExportFormLabels(loadSavedFormLabels()),
   );
@@ -355,6 +354,9 @@ export function ExportCenterView({
     [resolvedFormLabels],
   );
 
+  const isRenameActive = formSettingsOpen && formSettingsTab === 'rename';
+  const isReorderActive = formSettingsOpen && formSettingsTab === 'reorder';
+
   const focusRenameInput = (id: ExportFormType) => {
     window.requestAnimationFrame(() => {
       const el = renameInputRefs.current[id];
@@ -365,15 +367,35 @@ export function ExportCenterView({
     });
   };
 
-  const openRenameMode = (targetId?: ExportFormType) => {
-    setFormReorderMode(false);
+  const commitAllFormLabels = () => {
+    for (const id of DEFAULT_FORM_ORDER) {
+      commitSingleFormLabel(id, renameDrafts[id] ?? '');
+    }
+  };
+
+  const openFormSettings = (
+    tab: 'rename' | 'reorder' = formSettingsTab,
+    targetId?: ExportFormType,
+  ) => {
     setMoveSourceFormId(null);
     setRenameDrafts(resolveExportFormLabels(customFormLabels));
-    setFormRenameMode(true);
-    if (targetId) {
+    setFormSettingsTab(tab);
+    setFormSettingsOpen(true);
+    if (tab === 'rename' && targetId) {
       setActiveForm(targetId);
       focusRenameInput(targetId);
     }
+  };
+
+  const switchFormSettingsTab = (nextTab: 'rename' | 'reorder') => {
+    if (nextTab === formSettingsTab) return;
+    if (formSettingsTab === 'rename') {
+      commitAllFormLabels();
+    } else {
+      setRenameDrafts(resolveExportFormLabels(customFormLabels));
+    }
+    setMoveSourceFormId(null);
+    setFormSettingsTab(nextTab);
   };
 
   const commitSingleFormLabel = (id: ExportFormType, rawValue: string) => {
@@ -430,11 +452,10 @@ export function ExportCenterView({
     onNotify('서류 명칭을 기본값으로 복원했습니다.');
   };
 
-  const closeRenameMode = () => {
-    for (const id of DEFAULT_FORM_ORDER) {
-      commitSingleFormLabel(id, renameDrafts[id] ?? '');
-    }
-    setFormRenameMode(false);
+  const closeFormSettings = () => {
+    commitAllFormLabels();
+    setMoveSourceFormId(null);
+    setFormSettingsOpen(false);
   };
 
   const reorderFormIds = (sourceId: ExportFormType, targetId: ExportFormType) => {
@@ -771,9 +792,15 @@ export function ExportCenterView({
     <div className="w-full max-w-none space-y-5">
       {/* Top Toolbar */}
       <div className="no-print flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <h1 className="font-display text-xl font-bold tracking-tight text-[var(--color-text-primary)]">
-          제출서류 출력센터
-        </h1>
+        <div>
+          <h1 className="font-display text-xl font-bold tracking-tight text-[var(--color-text-primary)]">
+            출력센터
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
+            {room.academicYear}학년도 {getGradeLabel(room.grade)} ·{' '}
+            {activePlan ? activePlan.label : '기본안'} ({room.nextClassCount}학급)
+          </p>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
@@ -814,7 +841,7 @@ export function ExportCenterView({
             type="button"
             disabled={exportingExcel !== null}
             onClick={() => void handleExcelDownload('all')}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-xs font-semibold transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5" />
             {exportingExcel === 'all' ? '생성 중...' : '전체 통합 엑셀'}
@@ -843,9 +870,9 @@ export function ExportCenterView({
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
             {orderedFormSpecs.map((spec, idx) => {
               const selected = activeForm === spec.id;
-              const isMoveSource = formReorderMode && moveSourceFormId === spec.id;
+              const isMoveSource = isReorderActive && moveSourceFormId === spec.id;
               const isMoveTarget =
-                formReorderMode && moveSourceFormId !== null && moveSourceFormId !== spec.id;
+                isReorderActive && moveSourceFormId !== null && moveSourceFormId !== spec.id;
               const isDragging = draggingFormId === spec.id;
               const isDragOver = dragOverFormId === spec.id && draggingFormId !== spec.id;
 
@@ -886,7 +913,7 @@ export function ExportCenterView({
                     setDragOverFormId(null);
                   }}
                   onClick={() => {
-                    if (formReorderMode) {
+                    if (isReorderActive) {
                       if (moveSourceFormId === null) {
                         setMoveSourceFormId(spec.id);
                       } else if (moveSourceFormId === spec.id) {
@@ -898,39 +925,39 @@ export function ExportCenterView({
                       return;
                     }
                     setActiveForm(spec.id);
-                    if (formRenameMode) {
+                    if (isRenameActive) {
                       focusRenameInput(spec.id);
                     }
                   }}
                   onDoubleClick={() => {
-                    if (!formReorderMode) {
-                      openRenameMode(spec.id);
+                    if (formSettingsOpen) {
+                      openFormSettings('rename', spec.id);
                     }
                   }}
                   title={
-                    formReorderMode
+                    isReorderActive
                       ? '클릭하여 순서 변경 · 드래그하여 이동'
-                      : formRenameMode
+                      : isRenameActive
                         ? '클릭하여 아래에서 명칭 수정'
-                        : '클릭하여 서류 보기 · 더블클릭하여 명칭 수정 · 드래그하여 순서 변경'
+                        : '클릭하여 서류 보기 · 드래그하여 순서 변경'
                   }
                   className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap flex items-center justify-center sm:justify-start gap-1.5 select-none ${
                     isDragging ? 'opacity-45' : ''
                   } ${
-                    isDragOver ? 'ring-2 ring-[#0062CC] ring-offset-1' : ''
+                    isDragOver ? 'ring-2 ring-[var(--color-primary)] ring-offset-1' : ''
                   } ${
-                    formReorderMode
+                    isReorderActive
                       ? isMoveSource
-                        ? 'bg-[#0062CC] text-white ring-2 ring-[#0062CC]/30'
+                        ? 'bg-[var(--color-primary-solid)] text-white ring-2 ring-[var(--color-primary)]/30'
                         : isMoveTarget
-                          ? 'border border-dashed border-[#0062CC]/50 bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)]'
-                          : 'border border-[var(--color-border)] bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] hover:border-[#0062CC]/50'
+                          ? 'border border-dashed border-[var(--color-primary)]/50 bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)]'
+                          : 'border border-[var(--color-border)] bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] hover:border-[var(--color-primary)]/50'
                       : selected
-                        ? 'bg-[#0062CC] text-white font-semibold'
+                        ? 'bg-[var(--color-primary-solid)] text-white font-semibold'
                         : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-[var(--color-text-primary)]'
                   }`}
                 >
-                  {formReorderMode && (
+                  {isReorderActive && (
                     <>
                       <GripVertical
                         className={`w-3 h-3 shrink-0 ${
@@ -946,7 +973,7 @@ export function ExportCenterView({
                       </span>
                     </>
                   )}
-                  {formRenameMode && selected && <Pencil className="w-3 h-3 shrink-0" />}
+                  {isRenameActive && selected && <Pencil className="w-3 h-3 shrink-0" />}
                   <span>{spec.label}</span>
                 </button>
               );
@@ -957,37 +984,25 @@ export function ExportCenterView({
             <button
               type="button"
               onClick={() => {
-                if (formRenameMode) {
-                  closeRenameMode();
+                if (formSettingsOpen) {
+                  closeFormSettings();
                 } else {
-                  openRenameMode(activeForm);
+                  openFormSettings(formSettingsTab);
                 }
               }}
               className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border transition-colors duration-150 cursor-pointer whitespace-nowrap ${
-                formRenameMode || isFormLabelsModified
-                  ? 'border-[#0062CC]/40 bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
+                formSettingsOpen || isFormLabelsModified || isFormOrderModified
+                  ? 'border-[var(--color-primary)]/40 bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
                   : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-subtle)] hover:text-[var(--color-text-primary)]'
               }`}
             >
-              <Pencil className="w-3.5 h-3.5" />
-              {formRenameMode ? '명칭 완료' : '명칭 수정'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (formRenameMode) closeRenameMode();
-                setFormReorderMode((v) => !v);
-                setMoveSourceFormId(null);
-              }}
-              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border transition-colors duration-150 cursor-pointer whitespace-nowrap ${
-                formReorderMode || isFormOrderModified
-                  ? 'border-[#0062CC]/40 bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
-                  : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-subtle)] hover:text-[var(--color-text-primary)]'
-              }`}
-            >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
-              {formReorderMode ? '순서 완료' : '순서 변경'}
+              <Settings className="w-3.5 h-3.5" />
+              서류 설정
+              {formSettingsOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
             </button>
 
             {isCustomizableForm(activeForm) && (
@@ -997,7 +1012,7 @@ export function ExportCenterView({
                   onClick={() => setColumnEditorOpen((v) => !v)}
                   className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                     columnEditorOpen || isColumnsModified
-                      ? 'border-[#0062CC]/40 bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
+                      ? 'border-[var(--color-primary)]/40 bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
                       : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-subtle)] hover:text-[var(--color-text-primary)]'
                   }`}
                 >
@@ -1025,15 +1040,76 @@ export function ExportCenterView({
           </div>
         </div>
 
-        {/* Form Tab Label Rename Panel */}
-        {formRenameMode && (
+        {/* Unified Form Settings Panel ([명칭 수정 | 순서 변경]) */}
+        {formSettingsOpen && (
           <div className="pt-2.5 border-t border-[var(--color-border-subtle)] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-[var(--color-text-secondary)]">
-                각 서류 탭과 출력 문서(엑셀 시트·파일명·미리보기)에 표시될 명칭을 직접 수정할 수 있습니다.
-              </span>
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <div className="h-8 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => switchFormSettingsTab('rename')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      formSettingsTab === 'rename'
+                        ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    명칭 수정
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchFormSettingsTab('reorder')}
+                    className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      formSettingsTab === 'reorder'
+                        ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    순서 변경
+                  </button>
+                </div>
+
+                {formSettingsTab === 'rename' ? (
+                  <span className="text-xs text-[var(--color-text-secondary)]">
+                    각 서류의 탭·파일·미리보기 명칭을 수정합니다.
+                  </span>
+                ) : moveSourceFormId ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="h-7 inline-flex items-center px-2.5 rounded-md bg-[var(--color-primary-soft)] text-xs font-semibold text-[var(--color-primary)] whitespace-nowrap">
+                      선택: {resolvedFormLabels[moveSourceFormId]}
+                    </span>
+                    <div className="h-7 inline-flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-0.5">
+                      <button
+                        type="button"
+                        disabled={formOrder.indexOf(moveSourceFormId) <= 0}
+                        onClick={() => handleMoveFormStep(moveSourceFormId, -1)}
+                        className="h-6 inline-flex items-center gap-0.5 px-2 rounded-md text-xs font-medium text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        앞으로
+                      </button>
+                      <span className="w-px h-3 bg-[var(--color-border)] mx-0.5" />
+                      <button
+                        type="button"
+                        disabled={formOrder.indexOf(moveSourceFormId) >= formOrder.length - 1}
+                        onClick={() => handleMoveFormStep(moveSourceFormId, 1)}
+                        className="h-6 inline-flex items-center gap-0.5 px-2 rounded-md text-xs font-medium text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
+                      >
+                        뒤로
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <span className="text-xs text-[var(--color-text-secondary)]">
+                    항목을 드래그하거나 두 탭을 차례로 클릭해 순서를 바꿉니다.
+                  </span>
+                )}
+              </div>
+
               <div className="flex items-center gap-1.5 shrink-0">
-                {isFormLabelsModified && (
+                {formSettingsTab === 'rename' && isFormLabelsModified && (
                   <button
                     type="button"
                     onClick={handleResetAllFormLabels}
@@ -1043,134 +1119,82 @@ export function ExportCenterView({
                     기본 명칭
                   </button>
                 )}
+                {formSettingsTab === 'reorder' && isFormOrderModified && (
+                  <button
+                    type="button"
+                    onClick={handleResetFormOrder}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-subtle)] whitespace-nowrap transition-colors duration-150 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    기본 순서
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={closeRenameMode}
-                  className="inline-flex items-center h-7 px-2.5 rounded-lg text-xs font-semibold bg-[#0062CC] hover:bg-[#004FA6] text-white whitespace-nowrap transition-colors duration-150 cursor-pointer"
+                  onClick={closeFormSettings}
+                  className="inline-flex items-center h-7 px-2.5 rounded-lg text-xs font-semibold bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white whitespace-nowrap transition-colors duration-150 cursor-pointer"
                 >
                   완료
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              {orderedFormSpecs.map((spec, idx) => {
-                const defaultLabel = DEFAULT_EXPORT_FORM_LABELS[spec.id];
-                const isModified = spec.label !== defaultLabel;
-                const isFocusedForm = activeForm === spec.id;
-                return (
-                  <div
-                    key={spec.id}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${
-                      isFocusedForm
-                        ? 'border-[#0062CC]/55 bg-[var(--color-primary-soft)]/40'
-                        : 'border-[var(--color-border)] bg-[var(--color-surface-subtle)]/60'
-                    }`}
-                  >
-                    <span className="font-mono-num text-2xs text-[var(--color-text-muted)] w-3.5 shrink-0 text-center">
-                      {idx + 1}
-                    </span>
-                    <input
-                      ref={(el) => {
-                        renameInputRefs.current[spec.id] = el;
-                      }}
-                      type="text"
-                      maxLength={30}
-                      value={renameDrafts[spec.id] ?? spec.label}
-                      placeholder={defaultLabel}
-                      aria-label={`${defaultLabel} 명칭`}
-                      onFocus={() => setActiveForm(spec.id)}
-                      onChange={(e) => handleRenameInputChange(spec.id, e.target.value)}
-                      onBlur={(e) => commitSingleFormLabel(spec.id, e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          commitSingleFormLabel(spec.id, e.currentTarget.value);
-                          e.currentTarget.blur();
-                        } else if (e.key === 'Escape') {
-                          closeRenameMode();
-                        }
-                      }}
-                      className="min-w-0 flex-1 h-7 px-2 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
-                    />
-                    {isModified && (
-                      <button
-                        type="button"
-                        onClick={() => handleResetSingleFormLabel(spec.id)}
-                        title={`기본 명칭(${defaultLabel})으로 복원`}
-                        aria-label={`${defaultLabel} 기본 명칭 복원`}
-                        className="p-1 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer shrink-0"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Form Tab Reorder Helper Bar */}
-        {formReorderMode && (
-          <div className="pt-2.5 border-t border-[var(--color-border-subtle)] flex flex-wrap items-center justify-between gap-2">
-            {moveSourceFormId ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="h-7 inline-flex items-center px-2.5 rounded-md bg-[var(--color-primary-soft)] text-xs font-semibold text-[var(--color-primary)] whitespace-nowrap">
-                  선택됨: {resolvedFormLabels[moveSourceFormId]}
-                </span>
-                <div className="h-7 inline-flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-0.5">
-                  <button
-                    type="button"
-                    disabled={formOrder.indexOf(moveSourceFormId) <= 0}
-                    onClick={() => handleMoveFormStep(moveSourceFormId, -1)}
-                    className="h-6 inline-flex items-center gap-0.5 px-2 rounded-md text-xs font-medium text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    앞으로
-                  </button>
-                  <span className="w-px h-3 bg-[var(--color-border)] mx-0.5" />
-                  <button
-                    type="button"
-                    disabled={formOrder.indexOf(moveSourceFormId) >= formOrder.length - 1}
-                    onClick={() => handleMoveFormStep(moveSourceFormId, 1)}
-                    className="h-6 inline-flex items-center gap-0.5 px-2 rounded-md text-xs font-medium text-[var(--color-text-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap cursor-pointer"
-                  >
-                    뒤로
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <span className="text-xs text-[var(--color-text-secondary)]">
-                  이동할 위치의 항목을 클릭하면 바로 자리가 바뀝니다.
-                </span>
+            {formSettingsTab === 'rename' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {orderedFormSpecs.map((spec, idx) => {
+                  const defaultLabel = DEFAULT_EXPORT_FORM_LABELS[spec.id];
+                  const isModified = spec.label !== defaultLabel;
+                  const isFocusedForm = activeForm === spec.id;
+                  return (
+                    <div
+                      key={spec.id}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${
+                        isFocusedForm
+                          ? 'border-[var(--color-primary)]/55 bg-[var(--color-primary-soft)]/40'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface-subtle)]/60'
+                      }`}
+                    >
+                      <span className="font-mono-num text-2xs text-[var(--color-text-muted)] w-3.5 shrink-0 text-center">
+                        {idx + 1}
+                      </span>
+                      <input
+                        ref={(el) => {
+                          renameInputRefs.current[spec.id] = el;
+                        }}
+                        type="text"
+                        maxLength={30}
+                        value={renameDrafts[spec.id] ?? spec.label}
+                        placeholder={defaultLabel}
+                        aria-label={`${defaultLabel} 명칭`}
+                        onFocus={() => setActiveForm(spec.id)}
+                        onChange={(e) => handleRenameInputChange(spec.id, e.target.value)}
+                        onBlur={(e) => commitSingleFormLabel(spec.id, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            commitSingleFormLabel(spec.id, e.currentTarget.value);
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            closeFormSettings();
+                          }
+                        }}
+                        className="min-w-0 flex-1 h-7 px-2 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
+                      />
+                      {isModified && (
+                        <button
+                          type="button"
+                          onClick={() => handleResetSingleFormLabel(spec.id)}
+                          title={`기본 명칭(${defaultLabel})으로 복원`}
+                          aria-label={`${defaultLabel} 기본 명칭 복원`}
+                          className="p-1 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer shrink-0"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            ) : (
-              <span className="text-xs text-[var(--color-text-secondary)]">
-                순서를 바꿀 항목을 클릭한 뒤 이동할 위치의 항목을 클릭하거나, 마우스로 끌어서 순서를 변경하세요.
-              </span>
             )}
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isFormOrderModified && (
-                <button
-                  type="button"
-                  onClick={handleResetFormOrder}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-subtle)] whitespace-nowrap transition-colors duration-150 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  기본 순서
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setFormReorderMode(false);
-                  setMoveSourceFormId(null);
-                }}
-                className="inline-flex items-center h-7 px-2.5 rounded-lg text-xs font-semibold bg-[#0062CC] hover:bg-[#004FA6] text-white whitespace-nowrap transition-colors duration-150 cursor-pointer"
-              >
-                완료
-              </button>
-            </div>
           </div>
         )}
 
@@ -1184,7 +1208,7 @@ export function ExportCenterView({
             {(activeForm === 'form4' || activeForm === 'roster') && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--color-text-secondary)] whitespace-nowrap">
-                  {activeForm === 'form4' ? '신배정반 선택' : '기존반 선택'}
+                  {activeForm === 'form4' ? '배정반' : '기존반'}
                 </span>
                 <div className="flex flex-wrap items-center gap-1">
                   {activeForm === 'form4' ? (
@@ -1194,7 +1218,7 @@ export function ExportCenterView({
                         onClick={() => setForm4ClassFilter(0)}
                         className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                           form4ClassFilter === 0
-                            ? 'bg-[#0062CC] text-white'
+                            ? 'bg-[var(--color-primary-solid)] text-white'
                             : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                         }`}
                       >
@@ -1207,7 +1231,7 @@ export function ExportCenterView({
                           onClick={() => setForm4ClassFilter(i + 1)}
                           className={`h-8 px-2.5 rounded-lg text-xs font-medium font-mono-num transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             form4ClassFilter === i + 1
-                              ? 'bg-[#0062CC] text-white'
+                              ? 'bg-[var(--color-primary-solid)] text-white'
                               : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                           }`}
                         >
@@ -1222,7 +1246,7 @@ export function ExportCenterView({
                         onClick={() => setRosterClassFilter(0)}
                         className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                           rosterClassFilter === 0
-                            ? 'bg-[#0062CC] text-white'
+                            ? 'bg-[var(--color-primary-solid)] text-white'
                             : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                         }`}
                       >
@@ -1235,7 +1259,7 @@ export function ExportCenterView({
                           onClick={() => setRosterClassFilter(i + 1)}
                           className={`h-8 px-2.5 rounded-lg text-xs font-medium font-mono-num transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             rosterClassFilter === i + 1
-                              ? 'bg-[#0062CC] text-white'
+                              ? 'bg-[var(--color-primary-solid)] text-white'
                               : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                           }`}
                         >
@@ -1253,14 +1277,14 @@ export function ExportCenterView({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="text-xs font-medium text-[var(--color-text-secondary)] mr-1.5 whitespace-nowrap">
-                      편성반 선택
+                      배정반
                     </span>
                     <button
                       type="button"
                       onClick={() => setSubForm2ClassFilter(0)}
                       className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                         subForm2ClassFilter === 0
-                          ? 'bg-[#0062CC] text-white'
+                          ? 'bg-[var(--color-primary-solid)] text-white'
                           : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                       }`}
                     >
@@ -1273,11 +1297,11 @@ export function ExportCenterView({
                         onClick={() => setSubForm2ClassFilter(i + 1)}
                         className={`h-8 px-2.5 rounded-lg text-xs font-medium font-mono-num transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                           subForm2ClassFilter === i + 1
-                            ? 'bg-[#0062CC] text-white'
+                            ? 'bg-[var(--color-primary-solid)] text-white'
                             : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                         }`}
                       >
-                        {NEW_CLASS_NAMES[i] ?? i + 1}
+                        {getNewClassLabel(i + 1)}
                       </button>
                     ))}
                   </div>
@@ -1289,7 +1313,7 @@ export function ExportCenterView({
                       value={subForm2SearchQuery}
                       onChange={(e) => setSubForm2SearchQuery(e.target.value)}
                       placeholder="가/나/다 · 이름 · 기존반 · 비고 검색"
-                      className="w-full h-8 pl-8 pr-7 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                      className="w-full h-8 pl-8 pr-7 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
                     />
                     {subForm2SearchQuery && (
                       <button
@@ -1323,7 +1347,7 @@ export function ExportCenterView({
                           onClick={() => setSubForm2NoteMode(opt.id)}
                           className={`h-7 px-2.5 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             subForm2NoteMode === opt.id
-                              ? 'bg-[#0062CC] text-white'
+                              ? 'bg-[var(--color-primary-solid)] text-white'
                               : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                           }`}
                         >
@@ -1337,7 +1361,7 @@ export function ExportCenterView({
                         type="checkbox"
                         checked={subFormExcludeTransferOut}
                         onChange={(e) => setSubFormExcludeTransferOut(e.target.checked)}
-                        className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[#0062CC]"
+                        className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[var(--color-primary-solid)]"
                       />
                       전출예정 제외
                     </label>
@@ -1351,7 +1375,7 @@ export function ExportCenterView({
                         value={subFormAuthorName}
                         onChange={(e) => setSubFormAuthorName(e.target.value)}
                         placeholder="교사명"
-                        className="h-8 w-24 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                        className="h-8 w-24 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] whitespace-nowrap">
@@ -1361,7 +1385,7 @@ export function ExportCenterView({
                         value={subFormConfirmerName}
                         onChange={(e) => setSubFormConfirmerName(e.target.value)}
                         placeholder="학년부장"
-                        className="h-8 w-24 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                        className="h-8 w-24 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] whitespace-nowrap">
@@ -1371,7 +1395,7 @@ export function ExportCenterView({
                         value={subFormConfirmedClass}
                         onChange={(e) => setSubFormConfirmedClass(e.target.value)}
                         placeholder="예: 1"
-                        className="h-8 w-16 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-center font-mono-num text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                        className="h-8 w-16 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-center font-mono-num text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
                       />
                     </label>
                   </div>
@@ -1393,7 +1417,7 @@ export function ExportCenterView({
                           onClick={() => setSubForm4ShowGenderRows(true)}
                           className={`h-7 px-2.5 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             subForm4ShowGenderRows
-                              ? 'bg-[#0062CC] text-white'
+                              ? 'bg-[var(--color-primary-solid)] text-white'
                               : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                           }`}
                         >
@@ -1404,7 +1428,7 @@ export function ExportCenterView({
                           onClick={() => setSubForm4ShowGenderRows(false)}
                           className={`h-7 px-2.5 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                             !subForm4ShowGenderRows
-                              ? 'bg-[#0062CC] text-white'
+                              ? 'bg-[var(--color-primary-solid)] text-white'
                               : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                           }`}
                         >
@@ -1419,7 +1443,7 @@ export function ExportCenterView({
                       type="checkbox"
                       checked={subFormTransferInParens}
                       onChange={(e) => setSubFormTransferInParens(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[#0062CC]"
+                      className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[var(--color-primary-solid)]"
                     />
                     전출예정 () 괄호 표기 ({analysis.transferredStudents.length}명)
                   </label>
@@ -1429,7 +1453,7 @@ export function ExportCenterView({
                       type="checkbox"
                       checked={subFormExcludeTransferOut}
                       onChange={(e) => setSubFormExcludeTransferOut(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[#0062CC]"
+                      className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[var(--color-primary-solid)]"
                     />
                     본수에서 전출 제외
                   </label>
@@ -1442,7 +1466,7 @@ export function ExportCenterView({
                     value={subFormAuthorName}
                     onChange={(e) => setSubFormAuthorName(e.target.value)}
                     placeholder="성명 입력"
-                    className="h-8 w-28 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                    className="h-8 w-28 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40"
                   />
                 </label>
               </div>
@@ -1461,8 +1485,8 @@ export function ExportCenterView({
                     key={col.id}
                     className={`inline-flex items-center rounded-lg border text-xs transition-colors duration-150 ${
                       isSelected
-                        ? 'bg-[#0062CC] text-white border-[#0062CC]'
-                        : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] border-[var(--color-border)] hover:border-[#0062CC]/50'
+                        ? 'bg-[var(--color-primary-solid)] text-white border-[var(--color-primary-solid)]'
+                        : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] border-[var(--color-border)] hover:border-[var(--color-primary)]/50'
                     }`}
                   >
                     <button
@@ -1494,7 +1518,7 @@ export function ExportCenterView({
                     key={col.id}
                     type="button"
                     onClick={() => handleRestoreColumn(col.id)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-dashed border-[var(--color-border)] text-2xs font-medium text-[var(--color-text-secondary)] hover:border-[#0062CC] hover:text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-dashed border-[var(--color-border)] text-2xs font-medium text-[var(--color-text-secondary)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     {col.chipLabel}
@@ -1508,7 +1532,7 @@ export function ExportCenterView({
 
       {/* Dedicated Non-Shifting Selected-Column Control Bar */}
       {isCustomizableForm(activeForm) && selectedColumnDef && (
-        <div className="no-print bg-[var(--color-surface)] rounded-xl border border-[#0062CC]/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="no-print bg-[var(--color-surface)] rounded-xl border border-[var(--color-primary)]/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="h-8 inline-flex items-center text-2xs font-semibold text-[var(--color-primary)] bg-[var(--color-primary-soft)] px-2.5 rounded-lg whitespace-nowrap">
               선택된 열: {selectedColumnDef.chipLabel}
@@ -1559,7 +1583,7 @@ export function ExportCenterView({
                     title={`${selectedColumnDef.chipLabel} ${ALIGN_LABELS[align]} 정렬`}
                     className={`h-7 inline-flex items-center gap-1 px-2 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-[#0062CC] text-white'
+                        ? 'bg-[var(--color-primary-solid)] text-white'
                         : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                     }`}
                   >
@@ -1594,7 +1618,7 @@ export function ExportCenterView({
 
       {/* A4 Official Document Preview Paper (1:1 with Excel & Word) */}
       <div
-        className={`print-only-container export-doc-paper rounded-xl border border-black/[0.1] shadow-sm overflow-x-auto ${
+        className={`print-only-container export-doc-paper rounded-xl border border-[var(--color-border)] shadow-md overflow-x-auto ${
           isPortraitForm ? 'export-doc-portrait max-w-[60rem] mx-auto' : ''
         }`}
       >
@@ -1662,7 +1686,7 @@ export function ExportCenterView({
                     <button
                       type="button"
                       onClick={() => onGoToTab('input')}
-                      className="no-print mt-3 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                      className="no-print mt-3 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       자료 입력으로 이동
                     </button>
@@ -1946,7 +1970,7 @@ export function ExportCenterView({
                             <button
                               type="button"
                               onClick={() => onGoToTab('dashboard')}
-                              className="no-print mt-2.5 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                              className="no-print mt-2.5 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                             >
                               현황판에서 배정하기
                             </button>
@@ -2016,7 +2040,7 @@ export function ExportCenterView({
                         <button
                           type="button"
                           onClick={() => onGoToTab('input')}
-                          className="no-print mt-3 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                          className="no-print mt-3 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                         >
                           자료 입력으로 이동
                         </button>
@@ -2061,7 +2085,7 @@ export function ExportCenterView({
                   <button
                     type="button"
                     onClick={() => setSubForm2ClassFilter(0)}
-                    className="no-print mt-3 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+                    className="no-print mt-3 inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
                   >
                     전체 반에서 검색 결과 보기
                   </button>

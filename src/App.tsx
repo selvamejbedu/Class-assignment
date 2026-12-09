@@ -78,7 +78,7 @@ const NAV_ITEMS: { id: WorkspaceTab; label: string; shortLabel: string; icon: Re
   { id: 'setup', label: '학년 환경설정', shortLabel: '환경설정', icon: SlidersHorizontal },
   { id: 'input', label: '우리 반 자료 입력', shortLabel: '자료입력', icon: ClipboardList },
   { id: 'dashboard', label: '학년현황판', shortLabel: '현황판', icon: LayoutGrid },
-  { id: 'export', label: '제출서류 출력', shortLabel: '출력센터', icon: FileOutput },
+  { id: 'export', label: '출력센터', shortLabel: '출력센터', icon: FileOutput },
 ];
 
 function AppShell() {
@@ -738,39 +738,27 @@ function AppShell() {
           sidebarCollapsed ? 'w-[64px]' : 'w-[244px]'
         }`}
       >
-        {/* Intuitive Right-Edge Collapse / Expand Toggle Handle (Auto-Centered Vertically) */}
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          aria-expanded={!sidebarCollapsed}
-          title={sidebarCollapsed ? '사이드바 열기' : '사이드바 닫기'}
-          aria-label={sidebarCollapsed ? '사이드바 열기' : '사이드바 닫기'}
-          className="absolute left-full top-1/2 -translate-y-1/2 -ml-px z-50 w-5 h-14 rounded-r-lg bg-[var(--color-bg-sidebar)] border border-l-0 border-[var(--color-border)] shadow-[2px_0_8px_rgba(0,0,0,0.08)] text-[var(--color-text-secondary)] hover:w-6 hover:text-[var(--color-primary)] hover:border-[#0062CC]/50 hover:bg-[var(--color-primary-soft)] flex items-center justify-center transition-all duration-150 cursor-pointer"
-        >
-          {sidebarCollapsed ? (
-            <ChevronRight className="w-4 h-4" />
-          ) : (
-            <ChevronLeft className="w-4 h-4" />
-          )}
-        </button>
-
-        {/* Brand + Theme Control */}
+        {/* Brand + Collapse Toggle */}
         <div
           className={`h-14 flex items-center border-b border-[var(--color-border-subtle)] ${
             sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
           }`}
         >
           {sidebarCollapsed ? (
-            <div
-              className="w-8 h-8 rounded-lg bg-[#0062CC] text-white flex items-center justify-center shrink-0"
-              title={room.schoolName}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-expanded={false}
+              title="사이드바 펼치기"
+              aria-label="사이드바 펼치기"
+              className="w-9 h-9 rounded-lg text-[var(--color-text-secondary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[var(--color-primary)] flex items-center justify-center transition-colors duration-150 cursor-pointer"
             >
-              <School className="w-4 h-4" />
-            </div>
+              <ChevronRight className="w-4 h-4" />
+            </button>
           ) : (
             <>
               <div className="flex items-center gap-2 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-[#0062CC] text-white flex items-center justify-center shrink-0">
+                <div className="w-7 h-7 rounded-lg bg-[var(--color-primary-solid)] text-white flex items-center justify-center shrink-0">
                   <School className="w-4 h-4" />
                 </div>
                 <span
@@ -782,12 +770,13 @@ function AppShell() {
               </div>
               <button
                 type="button"
-                onClick={toggleDarkMode}
-                className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer shrink-0"
-                title={darkMode ? '라이트 모드' : '다크 모드'}
-                aria-label={darkMode ? '라이트 모드' : '다크 모드'}
+                onClick={toggleSidebar}
+                aria-expanded={true}
+                title="사이드바 접기"
+                aria-label="사이드바 접기"
+                className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[var(--color-text-primary)] transition-colors duration-150 cursor-pointer shrink-0"
               >
-                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                <ChevronLeft className="w-4 h-4" />
               </button>
             </>
           )}
@@ -824,7 +813,9 @@ function AppShell() {
             <div className="mt-1 flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
               <span className="font-code">코드 {room.passcode}</span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono-num">정원 {room.maxStudentsPerClass}명</span>
+              <span className="font-mono-num">
+                정원 {effectiveRoom?.maxStudentsPerClass ?? room.maxStudentsPerClass}명
+              </span>
             </div>
             <div className="mt-3 flex items-center gap-1.5">
               <button
@@ -864,7 +855,7 @@ function AppShell() {
                   sidebarCollapsed ? 'justify-center h-10' : 'justify-between px-3 h-9'
                 } ${
                   active
-                    ? 'bg-[#0062CC] text-white'
+                    ? 'bg-[var(--color-primary-solid)] text-white'
                     : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
                 }`}
               >
@@ -933,7 +924,9 @@ function AppShell() {
                           className={`font-mono-num text-2xs shrink-0 ${
                             sh?.status === 'completed'
                               ? 'text-[var(--color-success)] font-medium'
-                              : 'text-[var(--color-text-muted)]'
+                              : sh?.status === 'in_progress'
+                                ? 'text-[var(--color-primary)] font-medium'
+                                : 'text-[var(--color-text-muted)]'
                           }`}
                         >
                           {sh?.students.length ?? 0}명
@@ -950,32 +943,22 @@ function AppShell() {
         {/* Bottom Teacher Profile */}
         <div
           className={`p-3 border-t border-[var(--color-border-subtle)] flex items-center gap-2 ${
-            sidebarCollapsed ? 'flex-col justify-center' : 'justify-between'
+            sidebarCollapsed ? 'justify-center' : 'justify-between'
           }`}
         >
           {sidebarCollapsed ? (
-            <>
-              <button
-                type="button"
-                onClick={toggleDarkMode}
-                className="p-2 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
-                title={darkMode ? '라이트 모드' : '다크 모드'}
-              >
-                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => void signOutUser()}
-                className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer"
-                title={
-                  user.isAnonymous
-                    ? `세션 종료 (${user.displayName || '담임교사'})`
-                    : `로그아웃 (${user.displayName || user.email})`
-                }
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer"
+              title={
+                user.isAnonymous
+                  ? `나가기 (${user.displayName || '담임교사'})`
+                  : `로그아웃 (${user.displayName || user.email})`
+              }
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           ) : (
             <>
               <div className="min-w-0">
@@ -990,7 +973,7 @@ function AppShell() {
                 type="button"
                 onClick={() => void signOutUser()}
                 className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer shrink-0"
-                title={user.isAnonymous ? '세션 종료' : '로그아웃'}
+                title={user.isAnonymous ? '나가기' : '로그아웃'}
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -1011,7 +994,7 @@ function AppShell() {
           >
             <div className="h-14 px-4 flex items-center justify-between border-b border-[var(--color-border-subtle)]">
               <div className="flex items-center gap-2 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-[#0062CC] text-white flex items-center justify-center shrink-0">
+                <div className="w-7 h-7 rounded-lg bg-[var(--color-primary-solid)] text-white flex items-center justify-center shrink-0">
                   <School className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
@@ -1036,7 +1019,9 @@ function AppShell() {
             <div className="px-4 py-3 border-b border-[var(--color-border-subtle)] space-y-2.5">
               <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
                 <span className="font-code">코드 {room.passcode}</span>
-                <span className="font-mono-num">정원 {room.maxStudentsPerClass}명</span>
+                <span className="font-mono-num">
+                  정원 {effectiveRoom?.maxStudentsPerClass ?? room.maxStudentsPerClass}명
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1088,7 +1073,15 @@ function AppShell() {
                         <span className="truncate text-[var(--color-text-muted)]">{teacher}</span>
                       )}
                     </span>
-                    <span className="font-mono-num text-2xs">
+                    <span
+                      className={`font-mono-num text-2xs shrink-0 ${
+                        sh?.status === 'completed'
+                          ? 'text-[var(--color-success)] font-medium'
+                          : sh?.status === 'in_progress'
+                            ? 'text-[var(--color-primary)] font-medium'
+                            : 'text-[var(--color-text-muted)]'
+                      }`}
+                    >
                       {sh?.students.length ?? 0}명
                     </span>
                   </button>
@@ -1123,7 +1116,7 @@ function AppShell() {
         {/* Top Toolbar (Strict Single-Row on Both Mobile & Desktop) */}
         <header className="no-print sticky top-0 z-30 bg-[var(--color-bg-canvas)]/92 backdrop-blur-xl border-b border-[var(--color-border)]">
           <div className="h-12 md:h-14 px-3 sm:px-4 lg:px-5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -1132,47 +1125,42 @@ function AppShell() {
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <span className="hidden sm:inline font-semibold text-[var(--color-primary)] truncate max-w-[180px]">
-                {room.schoolName}
-              </span>
-              <span className="hidden sm:inline text-[var(--color-text-muted)]" aria-hidden="true">·</span>
-              <span className="font-semibold text-[var(--color-text-primary)] whitespace-nowrap shrink-0">
-                {room.academicYear}학년도 {getGradeLabel(room.grade)}
-              </span>
-              <span className="text-[var(--color-text-muted)]" aria-hidden="true">/</span>
-              <span className="text-[var(--color-text-muted)] truncate">
+              <span className="text-sm sm:text-base font-bold text-[var(--color-text-primary)] truncate">
                 {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
               </span>
               {activePlan && (
-                <>
-                  <span className="hidden sm:inline text-[var(--color-text-muted)]" aria-hidden="true">·</span>
-                  <span className="hidden sm:inline text-xs font-semibold text-[var(--color-primary)] truncate max-w-[180px]">
-                    {activePlan.label}
-                  </span>
-                </>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--color-primary-soft)] text-[var(--color-primary)] text-xs font-semibold truncate max-w-[160px] sm:max-w-[220px]">
+                  {activePlan.label}
+                </span>
               )}
             </div>
 
-            {/* Mobile right theme button */}
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              className="inline-flex md:hidden items-center justify-center w-9 h-9 -mr-1 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0"
-              aria-label={darkMode ? '라이트 모드' : '다크 모드'}
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            {/* Desktop right concise summary */}
-            <div className="hidden md:flex items-center gap-3 text-xs text-[var(--color-text-muted)] shrink-0 font-mono-num">
-              <span>재적 {effectiveAnalysis.totalActive}명</span>
-              <span aria-hidden="true">·</span>
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <span className="hidden sm:inline text-xs text-[var(--color-text-muted)] font-mono-num">
+                재적 {effectiveAnalysis.totalActive}명
+              </span>
+              {activeTab !== 'export' && (
+                <>
+                  <span className="hidden sm:inline text-[var(--color-text-muted)]" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('export')}
+                    className="hidden sm:inline text-xs font-semibold text-[var(--color-primary)] hover:underline whitespace-nowrap cursor-pointer"
+                  >
+                    출력센터
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => setActiveTab('export')}
-                className="font-sans font-semibold text-[var(--color-primary)] hover:underline whitespace-nowrap cursor-pointer"
+                onClick={toggleDarkMode}
+                className="inline-flex items-center justify-center w-9 h-9 -mr-1 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer shrink-0"
+                title={darkMode ? '라이트 모드' : '다크 모드'}
+                aria-label={darkMode ? '라이트 모드' : '다크 모드'}
               >
-                출력센터
+                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             </div>
           </div>
@@ -1185,13 +1173,6 @@ function AppShell() {
               room={room}
               sheets={sheets}
               user={user}
-              plans={plans}
-              activePlanId={activePlanId}
-              activePlan={activePlan}
-              onSelectPlan={setActivePlanId}
-              onRequestCreatePlan={handleOpenCreatePlan}
-              onRequestEditPlan={handleOpenEditPlan}
-              onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
               deletingRoom={roomDeleting}
               onNotify={notify}
               onGoToInput={() => setActiveTab('input')}
