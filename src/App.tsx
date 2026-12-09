@@ -636,8 +636,11 @@ function AppShell() {
                       <span>{cNum}반</span>
                     ) : (
                       <>
-                        <span className="truncate">
-                          {cNum}반 {teacher ? `· ${teacher}` : ''}
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <span className="w-7 font-mono-num shrink-0">{cNum}반</span>
+                          {teacher && (
+                            <span className="truncate text-[var(--color-text-muted)]">{teacher}</span>
+                          )}
                         </span>
                         <span
                           className={`font-mono-num text-2xs shrink-0 ${
@@ -792,8 +795,11 @@ function AppShell() {
                         : 'text-[var(--color-text-secondary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                     }`}
                   >
-                    <span className="truncate">
-                      {cNum}반 {teacher ? `· ${teacher}` : ''}
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span className="w-7 font-mono-num shrink-0">{cNum}반</span>
+                      {teacher && (
+                        <span className="truncate text-[var(--color-text-muted)]">{teacher}</span>
+                      )}
                     </span>
                     <span className="font-mono-num text-2xs">
                       {sh?.students.length ?? 0}명
@@ -878,7 +884,7 @@ function AppShell() {
         </header>
 
         {/* Active Workspace Content (Full Width with Balanced Outer Breathing Room) */}
-        <main className="flex-1 p-3 pb-20 sm:p-4 sm:pb-20 md:pb-5 lg:p-5">
+        <main className="flex-1 p-3 pb-20 sm:p-4 sm:pb-20 md:pb-6 lg:p-6">
           {activeTab === 'setup' && (
             <SetupView
               room={room}

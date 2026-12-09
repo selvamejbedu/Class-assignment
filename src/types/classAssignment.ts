@@ -4,7 +4,14 @@ export type ClassStatus = 'not_started' | 'in_progress' | 'completed';
 
 export type WorkspaceTab = 'setup' | 'input' | 'dashboard' | 'export';
 
-export type ExportFormType = 'form2' | 'form3' | 'form4' | 'roster';
+export type ExportFormType =
+  | 'form2'
+  | 'form3'
+  | 'form4'
+  | 'roster'
+  | 'subForm2'
+  | 'subForm3'
+  | 'subForm4';
 
 export interface StudentRecord {
   id: string;
@@ -98,6 +105,7 @@ export interface RoomMember {
   displayName: string;
   role: 'owner' | 'teacher';
   passcodeAttempt: string;
+  schoolNameAttempt?: string;
   assignedHomeroom: number;
   joinedAt?: unknown;
 }

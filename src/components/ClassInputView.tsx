@@ -1249,7 +1249,7 @@ export function ClassInputView({
               <button
                 type="button"
                 onClick={() => setAssignmentFilterClass('all')}
-                className={`h-6 px-2 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center h-7 px-2.5 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                   assignmentFilterClass === 'all'
                     ? 'bg-[#0062CC] text-white'
                     : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -1266,7 +1266,7 @@ export function ClassInputView({
                       prev === cls.classNum ? 'all' : cls.classNum,
                     )
                   }
-                  className={`h-6 px-2 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center h-7 px-2.5 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                     assignmentFilterClass === cls.classNum
                       ? 'bg-[#0062CC] text-white'
                       : cls.total > 0
@@ -1290,7 +1290,7 @@ export function ClassInputView({
                       prev === 'unassigned' ? 'all' : 'unassigned',
                     )
                   }
-                  className={`h-6 px-2 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center h-7 px-2.5 rounded-md font-mono-num font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                     assignmentFilterClass === 'unassigned'
                       ? 'bg-amber-600 text-white'
                       : 'bg-amber-500/12 text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'
@@ -1308,7 +1308,7 @@ export function ClassInputView({
                     type="button"
                     disabled={saving}
                     onClick={() => handleLocalClassAutoAssign(true)}
-                    className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
                   >
                     <Wand2 className="w-3 h-3" />
                     미배정만 편성
@@ -1318,7 +1318,7 @@ export function ClassInputView({
                 type="button"
                 disabled={saving}
                 onClick={() => handleLocalClassAutoAssign(false)}
-                className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-2xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[var(--color-surface-subtle)] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-2xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
               >
                 <Wand2 className="w-3 h-3 text-[var(--color-primary)]" />
                 {localAssignmentSummary.unassignedCount === draftStudents.length
@@ -1330,7 +1330,7 @@ export function ClassInputView({
                   type="button"
                   disabled={saving}
                   onClick={handleClearLocalAssignments}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-[var(--color-border)] hover:border-red-500/40 hover:text-[var(--color-danger)] text-2xs font-medium text-[var(--color-text-secondary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--color-border)] hover:border-red-500/40 hover:text-[var(--color-danger)] text-2xs font-medium text-[var(--color-text-secondary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
                 >
                   배정 비우기
                 </button>
@@ -1341,28 +1341,28 @@ export function ClassInputView({
 
         <div className="overflow-x-auto max-h-[clamp(24rem,68vh,48rem)] overflow-y-auto">
           <table
-            className={`w-full text-left border-collapse ${
+            className={`w-full table-fixed text-left border-collapse ${
               showAssignmentCol
-                ? 'min-w-[1440px] md:min-w-[1480px]'
-                : 'min-w-[1340px] md:min-w-[1380px]'
+                ? 'min-w-[1712px] md:min-w-[1744px]'
+                : 'min-w-[1620px] md:min-w-[1652px]'
             }`}
           >
             <colgroup>
               <col className="w-[52px]" />
-              <col className="w-[136px] md:w-[176px]" />
+              <col className="w-[144px] md:w-[176px]" />
               {showAssignmentCol && <col className="w-[92px]" />}
-              <col style={{ width: '148px' }} />
-              <col style={{ width: '104px' }} />
-              <col style={{ width: '108px' }} />
-              <col style={{ width: '88px' }} />
-              <col style={{ width: '122px' }} />
-              <col style={{ width: '88px' }} />
-              <col style={{ width: '122px' }} />
-              <col style={{ width: '132px' }} />
-              <col style={{ width: '136px' }} />
-              <col style={{ width: '164px' }} />
-              <col style={{ width: '164px' }} />
-              <col style={{ width: '48px' }} />
+              <col className="w-[148px]" />
+              <col className="w-[104px]" />
+              <col className="w-[108px]" />
+              <col className="w-[88px]" />
+              <col className="w-[122px]" />
+              <col className="w-[88px]" />
+              <col className="w-[122px]" />
+              <col className="w-[132px]" />
+              <col className="w-[136px]" />
+              <col className="w-[164px]" />
+              <col className="w-[164px]" />
+              <col className="w-[48px]" />
             </colgroup>
             <thead className="sticky top-0 z-20">
               <tr className="border-b border-[var(--color-border)] bg-[var(--color-surface-subtle)] text-2xs font-semibold text-[var(--color-text-secondary)]">
@@ -1374,26 +1374,26 @@ export function ClassInputView({
                     showAssignmentCol
                       ? 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:shadow-none'
                       : 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)]'
-                  } py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap`}
+                  } py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap`}
                 >
                   학생명
                 </th>
                 {showAssignmentCol && (
-                  <th className="md:sticky md:left-[228px] md:z-30 bg-[var(--color-surface-subtle)] md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1.5 text-center whitespace-nowrap">
+                  <th className="md:sticky md:left-[228px] md:z-30 bg-[var(--color-surface-subtle)] md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 text-center whitespace-nowrap">
                     신배정반
                   </th>
                 )}
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">주소(아파트)</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">번지(동/호)</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">동거학생</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">보호자1</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">전화번호</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">보호자2</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-center whitespace-nowrap">전화번호</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">비고</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">배정참고사항</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">분리요청</th>
-                <th className="py-[var(--cell-py)] px-[var(--cell-px)] text-left whitespace-nowrap">함께배정</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">주소(아파트)</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">번지(동/호)</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">동거학생</th>
+                <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">보호자1</th>
+                <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">전화번호</th>
+                <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">보호자2</th>
+                <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">전화번호</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">비고</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">배정참고사항</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">분리요청</th>
+                <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">함께배정</th>
                 <th className="py-[var(--cell-py)] px-1 text-center whitespace-nowrap">삭제</th>
               </tr>
             </thead>
@@ -1474,7 +1474,7 @@ export function ClassInputView({
                   return (
                     <tr
                       key={student.id}
-                      className={`group ${rowBg} hover:bg-[var(--color-surface-subtle)] transition-colors duration-150`}
+                      className={`group align-middle ${rowBg} hover:bg-[var(--color-surface-subtle)] transition-colors duration-150`}
                     >
                       {/* 1. 번호 (Sticky on md+) */}
                       <td className={`md:sticky md:left-0 md:z-10 ${stickyCellBg} py-[var(--cell-py)] px-1 text-center transition-colors duration-150`}>
@@ -1510,10 +1510,18 @@ export function ClassInputView({
                               updateStudent(student.id, { name: e.target.value })
                             }
                             placeholder={showPlaceholders ? '학생명' : ''}
-                            className={`w-full min-w-0 h-[var(--control-h)] px-[var(--cell-px)] rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] font-medium text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
+                            className={`flex-1 min-w-0 h-[var(--control-h)] px-[var(--cell-px)] rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] font-medium text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
                               isMissingName ? 'ring-1 ring-red-500 bg-white/80 dark:bg-black/20' : ''
                             }`}
                           />
+                          {isHomonym && (
+                            <span
+                              title="학년 내 동명이인"
+                              className="text-2xs font-semibold text-[var(--color-warning)] whitespace-nowrap shrink-0"
+                            >
+                              동명
+                            </span>
+                          )}
                           <button
                             type="button"
                             title="클릭하여 남/여 성별 변경"
@@ -1522,7 +1530,7 @@ export function ClassInputView({
                                 gender: student.gender === '남' ? '여' : '남',
                               })
                             }
-                            className={`px-2 h-7 pointer-coarse:h-9 rounded-md text-2xs font-semibold shrink-0 transition-colors duration-150 cursor-pointer ${
+                            className={`inline-flex items-center justify-center w-7 h-7 pointer-coarse:h-9 rounded-md text-2xs font-semibold shrink-0 transition-colors duration-150 cursor-pointer ${
                               student.gender === '남'
                                 ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
                                 : 'bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
@@ -1530,14 +1538,6 @@ export function ClassInputView({
                           >
                             {student.gender}
                           </button>
-                          {isHomonym && (
-                            <span
-                              title="학년 내 동명이인"
-                              className="text-2xs font-semibold text-[var(--color-warning)] shrink-0"
-                            >
-                              동명
-                            </span>
-                          )}
                         </div>
                       </td>
 
@@ -1557,7 +1557,7 @@ export function ClassInputView({
                             onChange={(e) =>
                               handleLocalAssignStudent(student.id, Number(e.target.value))
                             }
-                            className={`w-full h-7 pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
+                            className={`w-full h-[var(--control-h)] pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
                               student.assignedClass >= 1 &&
                               student.assignedClass <= room.nextClassCount
                                 ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)] border border-[#0062CC]/25'
@@ -1684,7 +1684,7 @@ export function ClassInputView({
                           type="button"
                           onClick={() => setEditingTagStudentId(student.id)}
                           aria-label={`${student.name || '학생'} 배정참고사항 선택`}
-                          className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
+                          className="w-full min-h-[var(--control-h)] flex items-center px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
                         >
                           {student.considerations.length === 0 ? (
                             showPlaceholders ? (
@@ -1709,7 +1709,7 @@ export function ClassInputView({
                             type="button"
                             onClick={() => openRelationPicker(student.id, 'separation')}
                             aria-label={`${student.name || '학생'} 분리요청 학생 선택`}
-                            className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
+                            className="w-full min-h-[var(--control-h)] flex items-center px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-[var(--color-primary-soft)] border border-transparent hover:border-[#0062CC]/30 transition-colors duration-150 cursor-pointer"
                           >
                             {showPlaceholders ? (
                               <span className="text-[var(--color-text-muted)] truncate block">
@@ -1720,7 +1720,7 @@ export function ClassInputView({
                             )}
                           </button>
                         ) : (
-                          <div className="flex flex-wrap items-center gap-1 py-0.5">
+                          <div className="min-h-[var(--control-h)] flex flex-wrap items-center gap-1 py-0.5">
                             {student.separationTargets.map((target) => (
                               <span
                                 key={target}
@@ -1769,7 +1769,7 @@ export function ClassInputView({
                                 type="button"
                                 onClick={() => openRelationPicker(student.id, 'together')}
                                 aria-label={`${student.name || '학생'} 함께배정 학생 선택`}
-                                className="w-full min-h-[var(--control-h)] px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-teal-500/10 border border-transparent hover:border-teal-600/35 transition-colors duration-150 cursor-pointer"
+                                className="w-full min-h-[var(--control-h)] flex items-center px-[var(--cell-px)] py-1 rounded-lg text-left bg-[var(--color-surface-subtle)] hover:bg-teal-500/10 border border-transparent hover:border-teal-600/35 transition-colors duration-150 cursor-pointer"
                               >
                                 {showPlaceholders ? (
                                   <span className="text-[var(--color-text-muted)] truncate block">
@@ -1783,7 +1783,7 @@ export function ClassInputView({
                           }
 
                           return (
-                            <div className="flex flex-wrap items-center gap-1 py-0.5">
+                            <div className="min-h-[var(--control-h)] flex flex-wrap items-center gap-1 py-0.5">
                               {togetherTargets.map((target) => (
                                 <span
                                   key={target}
@@ -1886,14 +1886,15 @@ export function ClassInputView({
                   <button
                     key={tag}
                     type="button"
+                    title={tag}
                     onClick={() => toggleStudentTag(editingTagStudent.id, tag)}
-                    className={`px-2.5 py-2 rounded-lg text-xs font-medium transition-colors duration-150 border text-center cursor-pointer ${
+                    className={`h-10 px-2.5 flex items-center justify-center rounded-lg text-xs font-medium transition-colors duration-150 border text-center cursor-pointer min-w-0 ${
                       active
                         ? 'bg-[#0062CC] text-white border-[#0062CC]'
                         : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] border-[var(--color-border-subtle)] hover:border-[#0062CC]/40'
                     }`}
                   >
-                    {tag}
+                    <span className="truncate">{tag}</span>
                   </button>
                 );
               })}
@@ -2132,7 +2133,9 @@ export function ClassInputView({
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span
-                              className={`font-mono-num text-2xs font-bold shrink-0 ${
+                              className={`font-mono-num text-2xs font-bold text-right shrink-0 ${
+                                showClassPrefix ? 'w-7' : 'w-5'
+                              } ${
                                 isSelected ? 'text-white/85' : 'text-[var(--color-text-muted)]'
                               }`}
                             >

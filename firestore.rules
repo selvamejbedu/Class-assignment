@@ -73,12 +73,14 @@ service cloud.firestore {
           'uid', 'displayName', 'role', 'passcodeAttempt', 'assignedHomeroom', 'joinedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'role', 'passcodeAttempt', 'assignedHomeroom', 'joinedAt'
+          'uid', 'displayName', 'role', 'passcodeAttempt', 'schoolNameAttempt', 'assignedHomeroom', 'joinedAt'
         ])
         && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && data.role is string && data.role in ['owner', 'teacher']
         && data.passcodeAttempt is string && data.passcodeAttempt.size() == 4 && data.passcodeAttempt.matches('^[0-9]{4}$')
+        && (!data.keys().hasAny(['schoolNameAttempt'])
+          || (data.schoolNameAttempt is string && data.schoolNameAttempt.size() >= 1 && data.schoolNameAttempt.size() <= 60))
         && data.assignedHomeroom is int && data.assignedHomeroom >= 0 && data.assignedHomeroom <= 12
         && data.joinedAt is timestamp;
     }
@@ -201,10 +203,12 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid
               && incoming().passcodeAttempt == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.passcode)
             ||
-            // Branch B: Teacher (Google or Anonymous session) joining existing room with exact 4-digit passcode
+            // Branch B: Teacher (Google or Anonymous session) joining existing room with matching schoolName & 4-digit passcode
             (incoming().role == 'teacher'
               && exists(/databases/$(database)/documents/rooms/$(roomId))
-              && incoming().passcodeAttempt == get(/databases/$(database)/documents/rooms/$(roomId)).data.passcode)
+              && incoming().passcodeAttempt == get(/databases/$(database)/documents/rooms/$(roomId)).data.passcode
+              && incoming().keys().hasAll(['schoolNameAttempt'])
+              && incoming().schoolNameAttempt == get(/databases/$(database)/documents/rooms/$(roomId)).data.schoolName)
           );
 
         allow update: if isSignedIn()

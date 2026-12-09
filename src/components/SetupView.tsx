@@ -149,10 +149,13 @@ export function SetupView({
     setIsDirty(true);
   };
 
+  const isSchoolScopedRoom = room.roomId.includes('_s');
+
   const handleSave = async () => {
-    const cleanedSchoolName = isOwner
-      ? schoolNameText.trim().slice(0, 60) || room.schoolName
-      : room.schoolName;
+    const cleanedSchoolName =
+      isOwner && !isSchoolScopedRoom
+        ? schoolNameText.trim().slice(0, 60) || room.schoolName
+        : room.schoolName;
     const maxStudents = clampInt(maxStudentsText, 1, 45, room.maxStudentsPerClass);
     const classCount = isOwner
       ? clampInt(classCountText, 1, 12, room.classCount)
@@ -225,7 +228,7 @@ export function SetupView({
 
   const handleCopyInvite = async () => {
     const inviteUrl = buildInviteUrl();
-    const text = `[${room.schoolName} ${room.academicYear}학년도 ${getGradeLabel(room.grade)} 학급편성]\n초대 링크: ${inviteUrl}\n4자리 비밀번호: ${room.passcode}\n(링크 접속 후 비밀번호만 입력하면 바로 입장)`;
+    const text = `[${room.schoolName} ${room.academicYear}학년도 ${getGradeLabel(room.grade)} 학급편성]\n초대 링크: ${inviteUrl}\n초등학교 이름: ${room.schoolName}\n학년도/학년: ${room.academicYear}학년도 ${getGradeLabel(room.grade)}\n입장 코드: ${room.passcode}\n(초등학교 이름·연도·학년·코드가 모두 일치해야 입장 가능)`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied('guide');
@@ -344,9 +347,9 @@ export function SetupView({
       </div>
 
       {/* Main Two-Column Settings Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left: Grade Environment & Homeroom Teachers */}
-        <div className="lg:col-span-6 bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5 space-y-5">
+        <div className="lg:col-span-6 bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5 space-y-5 flex flex-col">
           <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border-subtle)]">
             <h2 className="text-base font-bold text-[var(--color-text-primary)]">
               학급 기본 설정
@@ -359,13 +362,20 @@ export function SetupView({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-              학교명
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-[var(--color-text-secondary)]">
+                학교명
+              </label>
+              {isSchoolScopedRoom && (
+                <span className="text-[11px] text-[var(--color-text-muted)]">
+                  초대 방 입장 검증 기준 (개설 시 고정)
+                </span>
+              )}
+            </div>
             <input
               type="text"
               maxLength={60}
-              disabled={!isOwner}
+              disabled={!isOwner || isSchoolScopedRoom}
               value={schoolNameText}
               onChange={(e) => {
                 setSchoolNameText(e.target.value);
@@ -474,7 +484,7 @@ export function SetupView({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {Array.from({ length: parsedClassCount }, (_, idx) => (
                 <div key={idx} className="flex items-center gap-2">
-                  <span className="min-w-[4.5rem] whitespace-nowrap text-xs font-mono-num font-medium text-[var(--color-text-muted)] shrink-0">
+                  <span className="w-16 whitespace-nowrap text-xs font-mono-num font-medium text-[var(--color-text-muted)] shrink-0">
                     {idx + 1}반 담임
                   </span>
                   <input
@@ -518,17 +528,17 @@ export function SetupView({
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2 mb-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-4">
               {tags.map((tag) => (
                 <div
                   key={tag}
-                  className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)]"
+                  className="h-9 flex items-center justify-between gap-2 pl-3 pr-2 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)] min-w-0"
                 >
-                  <span>{tag}</span>
+                  <span className="truncate" title={tag}>{tag}</span>
                   <button
                     type="button"
                     onClick={() => handleRemoveTag(tag)}
-                    className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 transition-colors duration-150 cursor-pointer"
+                    className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 transition-colors duration-150 cursor-pointer shrink-0"
                     aria-label={`${tag} 삭제`}
                   >
                     <X className="w-3 h-3" />
@@ -566,7 +576,7 @@ export function SetupView({
 
       {/* Compact Usage Steps */}
       <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] p-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
           {SHEET_USAGE_GUIDELINES.map((item) => (
             <div key={item.step} className="space-y-1">
               <div className="flex items-center gap-1.5">

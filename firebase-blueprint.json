@@ -124,6 +124,12 @@
           "pattern": "^[0-9]{4}$",
           "description": "입장 시 입력한 4자리 비밀번호"
         },
+        "schoolNameAttempt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "입장 시 입력한 초등학교 이름 (방 학교명 일치 검증용)"
+        },
         "assignedHomeroom": {
           "type": "integer",
           "description": "담당 기존 반 번호 (0이면 미지정)"

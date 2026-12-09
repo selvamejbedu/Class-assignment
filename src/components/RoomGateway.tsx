@@ -20,10 +20,12 @@ import {
   type WorkspaceTab,
 } from '../types/classAssignment';
 import {
+  buildLegacyRoomId,
   buildRoomId,
   createGradeRoom,
   deleteGradeRoom,
   joinGradeRoom,
+  normalizeSchoolName,
   removeUserRoomShortcut,
   RoomAlreadyExistsError,
 } from '../lib/roomService';
@@ -79,13 +81,14 @@ export function RoomGateway({
   );
 
   // Join state (pre-filled from invite link when present)
+  const [joinSchoolName, setJoinSchoolName] = useState<string>(
+    inviteTarget?.school ?? '',
+  );
   const [joinYearText, setJoinYearText] = useState<string>(
     String(inviteTarget?.year ?? currentYear),
   );
   const [joinGrade, setJoinGrade] = useState<number>(inviteTarget?.grade ?? 5);
-  const [joinPasscode, setJoinPasscode] = useState<string>(
-    inviteTarget ? '' : String(currentYear),
-  );
+  const [joinPasscode, setJoinPasscode] = useState<string>('');
   const [guestName, setGuestName] = useState<string>('');
 
   // Create state (defaults to currentYear)
@@ -111,6 +114,7 @@ export function RoomGateway({
   const [existingRoomConflict, setExistingRoomConflict] = useState<{
     roomId: string;
     isExistingMember: boolean;
+    schoolName: string;
     year: number;
     grade: number;
     passcode: string;
@@ -121,6 +125,7 @@ export function RoomGateway({
   } | null>(null);
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
 
+  const joinSchoolInputRef = useRef<HTMLInputElement | null>(null);
   const joinPasscodeInputRef = useRef<HTMLInputElement | null>(null);
   const hasEditedSchoolRef = useRef(false);
 
@@ -133,6 +138,7 @@ export function RoomGateway({
   useEffect(() => {
     if (!inviteTarget) return;
     setMode('join');
+    setJoinSchoolName(inviteTarget.school ?? '');
     setJoinYearText(String(inviteTarget.year));
     setJoinGrade(inviteTarget.grade);
     setJoinPasscode('');
@@ -140,12 +146,16 @@ export function RoomGateway({
 
   useEffect(() => {
     if (inviteTarget && mode === 'join' && !authLoading) {
-      joinPasscodeInputRef.current?.focus();
+      if (inviteTarget.school) {
+        joinPasscodeInputRef.current?.focus();
+      } else {
+        joinSchoolInputRef.current?.focus();
+      }
     }
   }, [inviteTarget, mode, authLoading]);
 
   const displaySchoolName =
-    (mode === 'create' ? createSchoolName.trim() : '') ||
+    (mode === 'create' ? createSchoolName.trim() : joinSchoolName.trim()) ||
     inviteTarget?.school?.trim() ||
     userRooms[0]?.schoolName?.trim() ||
     createSchoolName.trim() ||
@@ -153,12 +163,20 @@ export function RoomGateway({
 
   const parsedClassCount = clampInt(classCountText, 1, 12, 4);
   const parsedCreateYear = clampInt(createYearText, 2020, 2099, currentYear);
+  const normalizedCreateSchool = normalizeSchoolName(createSchoolName);
   const candidateRoomId =
-    createPasscode.length === 4
-      ? buildRoomId(parsedCreateYear, createGrade, createPasscode)
+    createPasscode.length === 4 && normalizedCreateSchool
+      ? buildRoomId(parsedCreateYear, createGrade, createPasscode, normalizedCreateSchool)
       : '';
   const matchedOwnRoom = candidateRoomId
-    ? userRooms.find((r) => r.roomId === candidateRoomId) ?? null
+    ? userRooms.find(
+        (r) =>
+          r.roomId === candidateRoomId ||
+          (r.academicYear === parsedCreateYear &&
+            r.grade === createGrade &&
+            r.passcode === createPasscode &&
+            normalizeSchoolName(r.schoolName) === normalizedCreateSchool),
+      ) ?? null
     : null;
 
   const generateFreshPasscode = () => {
@@ -167,7 +185,10 @@ export function RoomGateway({
       const code = String(Math.floor(1000 + Math.random() * 9000));
       if (
         code !== createPasscode &&
-        !existingIds.has(buildRoomId(parsedCreateYear, createGrade, code))
+        !existingIds.has(
+          buildRoomId(parsedCreateYear, createGrade, code, normalizedCreateSchool),
+        ) &&
+        !existingIds.has(buildLegacyRoomId(parsedCreateYear, createGrade, code))
       ) {
         setCreatePasscode(code);
         setExistingRoomConflict(null);
@@ -187,6 +208,7 @@ export function RoomGateway({
     setErrorMsg(null);
     try {
       const res = await joinGradeRoom(
+        existingRoomConflict.schoolName,
         existingRoomConflict.year,
         existingRoomConflict.grade,
         existingRoomConflict.passcode,
@@ -228,7 +250,15 @@ export function RoomGateway({
     setErrorMsg(null);
     setGuestAuthDisabled(false);
 
+    const cleanedJoinSchool = normalizeSchoolName(joinSchoolName);
+    if (!cleanedJoinSchool) {
+      setErrorMsg('초등학교 이름을 입력해 주세요.');
+      joinSchoolInputRef.current?.focus();
+      return;
+    }
+
     const joinYear = clampInt(joinYearText, 2020, 2099, currentYear);
+    setJoinSchoolName(cleanedJoinSchool);
     setJoinYearText(String(joinYear));
 
     setSubmitting(true);
@@ -254,6 +284,7 @@ export function RoomGateway({
       }
 
       const res = await joinGradeRoom(
+        cleanedJoinSchool,
         joinYear,
         joinGrade,
         joinPasscode,
@@ -333,14 +364,15 @@ export function RoomGateway({
         setExistingRoomConflict({
           roomId: err.roomId,
           isExistingMember: err.isExistingMember,
+          schoolName: cleanedSchoolName,
           year: createYear,
           grade: createGrade,
           passcode: createPasscode,
         });
         setErrorMsg(
           err.isExistingMember
-            ? `이미 개설(참여)하신 ${createYear}학년도 ${getGradeLabel(createGrade)} 방(비밀번호 ${createPasscode})이 있습니다. 기존 방으로 바로 입장하거나 다른 4자리 코드를 사용해 주세요.`
-            : `동일한 학년도·학년·비밀번호(${createPasscode})로 이미 개설된 방이 있습니다. 해당 방으로 입장하거나 다른 4자리 코드를 사용해 주세요.`,
+            ? `이미 개설(참여)하신 ${cleanedSchoolName} ${createYear}학년도 ${getGradeLabel(createGrade)} 방(코드 ${createPasscode})이 있습니다. 기존 방으로 바로 입장하거나 다른 4자리 코드를 사용해 주세요.`
+            : `${cleanedSchoolName}의 동일한 학년도·학년·코드(${createPasscode})로 이미 개설된 방이 있습니다. 해당 방으로 입장하거나 다른 4자리 코드를 사용해 주세요.`,
         );
       } else {
         const msg = err instanceof Error ? err.message : '';
@@ -351,14 +383,15 @@ export function RoomGateway({
           msg.includes('already-exists')
         ) {
           setExistingRoomConflict({
-            roomId: buildRoomId(createYear, createGrade, createPasscode),
+            roomId: buildRoomId(createYear, createGrade, createPasscode, cleanedSchoolName),
             isExistingMember: false,
+            schoolName: cleanedSchoolName,
             year: createYear,
             grade: createGrade,
             passcode: createPasscode,
           });
           setErrorMsg(
-            `동일한 학년도·학년·비밀번호(${createPasscode}) 방이 이미 존재합니다. 기존 방으로 입장하거나 다른 4자리 비밀번호를 사용해 주세요.`,
+            `${cleanedSchoolName}의 동일한 학년도·학년·코드(${createPasscode}) 방이 이미 존재합니다. 기존 방으로 입장하거나 다른 4자리 코드를 사용해 주세요.`,
           );
         } else {
           setErrorMsg(msg || '학년 방 생성 중 오류가 발생했습니다.');
@@ -500,7 +533,7 @@ export function RoomGateway({
                 )}
               </h1>
               <p className="mt-2.5 text-sm text-[var(--color-text-muted)] leading-relaxed">
-                초대 링크와 4자리 비밀번호로 실시간 명부 입력, 자동 균등 편성, 제출서류 출력을 한 곳에서 처리합니다.
+                초등학교 이름과 학년도·학년·4자리 코드 확인으로 실시간 명부 입력, 자동 균등 편성, 제출서류 출력을 한 곳에서 처리합니다.
               </p>
 
               <div className="mt-6 pt-5 border-t border-[var(--color-border-subtle)] space-y-2.5 text-xs text-[var(--color-text-secondary)]">
@@ -510,7 +543,7 @@ export function RoomGateway({
                 </div>
                 <div className="flex items-start gap-2.5">
                   <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">02</span>
-                  <span>담임교사는 링크로 접속해 비밀번호만 입력해 입장</span>
+                  <span>담임교사는 초등학교 이름 · 연도 · 학년 · 코드 일치 시 입장</span>
                 </div>
                 <div className="flex items-start gap-2.5">
                   <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">03</span>
@@ -518,7 +551,7 @@ export function RoomGateway({
                 </div>
                 <div className="flex items-start gap-2.5">
                   <span className="font-mono-num font-semibold text-[var(--color-primary)] shrink-0">04</span>
-                  <span>양식 2·3·4·학생명부 Excel · Word · PDF 출력</span>
+                  <span>제출서류 · 학생명부 Excel · Word · PDF 출력</span>
                 </div>
               </div>
             </div>
@@ -558,14 +591,17 @@ export function RoomGateway({
                           }
                           className="flex-1 text-left min-w-0 cursor-pointer"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-sm font-semibold text-[var(--color-text-primary)] truncate">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-sm font-semibold text-[var(--color-text-primary)] font-mono-num truncate">
                               {rm.academicYear}학년도 {getGradeLabel(rm.grade)}
                             </span>
                             {rm.passcode && (
-                              <span className="text-[11px] font-code px-1.5 py-0.5 rounded bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] shrink-0">
-                                코드 {rm.passcode}
-                              </span>
+                              <>
+                                <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+                                <span className="text-xs font-code text-[var(--color-text-secondary)] shrink-0">
+                                  코드 {rm.passcode}
+                                </span>
+                              </>
                             )}
                           </div>
                           <div className="text-xs text-[var(--color-text-muted)] truncate mt-0.5">
@@ -623,7 +659,7 @@ export function RoomGateway({
           </div>
 
           {/* Right Panel: Passcode Join (No Google Login Needed) & Room Creation (Google Login) */}
-          <div className="lg:col-span-7 p-6 sm:p-9 flex flex-col justify-center">
+          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center">
             {authLoading ? (
               <div className="space-y-4">
                 <div className="h-7 w-48 bg-[var(--color-surface-subtle)] rounded-lg" />
@@ -723,6 +759,25 @@ export function RoomGateway({
                       ) : null}
                     </div>
 
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        초등학교 이름
+                      </label>
+                      <input
+                        ref={joinSchoolInputRef}
+                        type="text"
+                        maxLength={60}
+                        value={joinSchoolName}
+                        onChange={(e) => {
+                          setJoinSchoolName(e.target.value);
+                          setErrorMsg(null);
+                        }}
+                        placeholder="예: 한국초등학교"
+                        className={inputClass}
+                        required
+                      />
+                    </div>
+
                     <div className="grid grid-cols-2 gap-3.5">
                       <div>
                         <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
@@ -732,9 +787,10 @@ export function RoomGateway({
                           type="text"
                           inputMode="numeric"
                           value={joinYearText}
-                          onChange={(e) =>
-                            setJoinYearText(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
-                          }
+                          onChange={(e) => {
+                            setJoinYearText(e.target.value.replace(/[^0-9]/g, '').slice(0, 4));
+                            setErrorMsg(null);
+                          }}
                           onBlur={() =>
                             setJoinYearText(
                               String(clampInt(joinYearText, 2020, 2099, currentYear)),
@@ -750,7 +806,10 @@ export function RoomGateway({
                         </label>
                         <select
                           value={joinGrade}
-                          onChange={(e) => setJoinGrade(Number(e.target.value))}
+                          onChange={(e) => {
+                            setJoinGrade(Number(e.target.value));
+                            setErrorMsg(null);
+                          }}
                           className={inputClass}
                         >
                           {GRADE_OPTIONS.map((g) => (
@@ -760,6 +819,26 @@ export function RoomGateway({
                           ))}
                         </select>
                       </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        4자리 입장 코드 (비밀번호)
+                      </label>
+                      <input
+                        ref={joinPasscodeInputRef}
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={joinPasscode}
+                        onChange={(e) => {
+                          setJoinPasscode(e.target.value.replace(/[^0-9]/g, '').slice(0, 4));
+                          setErrorMsg(null);
+                        }}
+                        placeholder="4자리 숫자 입력"
+                        className="w-full h-12 px-4 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-lg font-code tracking-[0.35em] text-center text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150"
+                        required
+                      />
                     </div>
 
                     {!isGoogleUser && (
@@ -778,31 +857,12 @@ export function RoomGateway({
                       </div>
                     )}
 
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
-                        4자리 비밀번호
-                      </label>
-                      <input
-                        ref={joinPasscodeInputRef}
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={joinPasscode}
-                        onChange={(e) =>
-                          setJoinPasscode(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))
-                        }
-                        placeholder="4자리 숫자 입력"
-                        className="w-full h-12 px-4 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-lg font-code tracking-[0.35em] text-center text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0062CC]/45 focus-visible:border-[#0062CC] transition-colors duration-150"
-                        required
-                      />
-                    </div>
-
                     <button
                       type="submit"
-                      disabled={submitting || joinPasscode.length !== 4}
+                      disabled={submitting || !joinSchoolName.trim() || joinPasscode.length !== 4}
                       className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
-                      {submitting ? '입장 확인 중...' : '비밀번호로 바로 입장'}
+                      {submitting ? '일치 여부 확인 중...' : '초대 방 입장하기'}
                       <ArrowRight className="w-4 h-4" />
                     </button>
 
@@ -1048,7 +1108,7 @@ export function RoomGateway({
                             key={idx}
                             className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] focus-within:ring-2 focus-within:ring-[#0062CC]/45 focus-within:border-[#0062CC] transition-colors duration-150"
                           >
-                            <span className="text-2xs font-mono-num text-[var(--color-text-muted)] whitespace-nowrap shrink-0">
+                            <span className="w-8 text-2xs font-mono-num text-[var(--color-text-muted)] whitespace-nowrap shrink-0">
                               {idx + 1}반
                             </span>
                             <input

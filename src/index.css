@@ -320,6 +320,10 @@
   font-weight: 700;
 }
 
+.export-doc-table tr.export-doc-block-start td {
+  border-top: 1px solid var(--doc-border-outer);
+}
+
 .export-doc-table tr.export-doc-transfer td {
   background-color: var(--doc-fill-transfer);
 }
@@ -336,11 +340,24 @@
   background-color: var(--doc-fill-accent);
 }
 
+.export-doc-table .export-doc-split-right {
+  border-right: 1.5px solid var(--doc-border-outer);
+}
+
 /* Official A4 PDF Print Stylesheet (Fixed Print Point Scale Matching Excel & Word) */
 @media print {
   @page {
     size: A4 landscape;
     margin: 10mm 12mm;
+  }
+
+  @page a4-portrait {
+    size: A4 portrait;
+    margin: 10mm 12mm;
+  }
+
+  .export-doc-paper.export-doc-portrait {
+    page: a4-portrait;
   }
 
   html,
@@ -423,6 +440,10 @@
 
   .export-doc-table tr.export-doc-total td {
     border-top: 1pt solid #52525b !important;
+  }
+
+  .export-doc-table tr.export-doc-block-start td {
+    border-top: 0.8pt solid #52525b !important;
   }
 
   .export-doc-table th {

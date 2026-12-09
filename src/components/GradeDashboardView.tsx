@@ -884,10 +884,14 @@ export function GradeDashboardView({
       scale >= 3 ? 'xl' : scale === 2 ? 'lg' : 'md';
     const subIndentClass =
       scale >= 3
-        ? 'pl-[4.3rem]'
-        : scale >= 1
-          ? 'pl-[4rem]'
-          : 'pl-[3.6rem]';
+        ? 'pl-[4.725rem]'
+        : scale >= 2
+          ? 'pl-[4.725rem]'
+          : scale === 1
+            ? 'pl-[4.325rem]'
+            : 'pl-[4.075rem]';
+    const newNumWidthClass = scale >= 1 ? 'w-6' : 'w-5';
+    const originBadgeWidthClass = scale >= 2 ? 'w-[2.85rem]' : 'w-[2.45rem]';
 
     return (
       <div
@@ -929,7 +933,7 @@ export function GradeDashboardView({
           <div className="flex items-center gap-1.5 min-w-0">
             {newNum !== undefined && (
               <span
-                className={`font-mono-num ${metaTextClass} w-4 text-right shrink-0 ${
+                className={`font-mono-num ${metaTextClass} ${newNumWidthClass} text-right shrink-0 ${
                   isTransfer
                     ? 'font-bold text-amber-700 dark:text-amber-300'
                     : 'text-[var(--color-text-muted)]'
@@ -940,15 +944,15 @@ export function GradeDashboardView({
               </span>
             )}
             <span
-              className={`inline-flex items-center justify-center min-w-[2.1rem] px-1 py-0.5 rounded font-mono-num ${metaTextClass} font-bold leading-none shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+              className={`inline-flex items-center justify-center ${originBadgeWidthClass} px-1 py-0.5 rounded font-mono-num ${metaTextClass} font-bold leading-none shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
               title={`기존 ${student.currentClass}반 ${student.studentNumber}번`}
             >
               {student.currentClass}-{student.studentNumber}
             </span>
+            <Gender3DIcon gender={student.gender} size={genderIconSize} />
             <span className={`${nameTextClass} text-[var(--color-text-primary)] truncate`}>
               {student.name}
             </span>
-            <Gender3DIcon gender={student.gender} size={genderIconSize} />
           </div>
 
           <select
@@ -1171,7 +1175,7 @@ export function GradeDashboardView({
             {taggedClassStudentCount}명
           </span>
         </div>
-        <div className="flex flex-wrap gap-1">
+        <div className="grid grid-cols-2 gap-1.5">
           {activeClassTags.map(({ tag, count }) => {
             const filterKey = isTransferTag(tag) ? 'transferred' : tag;
             const isFilterActive = tagFilter === filterKey;
@@ -1181,15 +1185,15 @@ export function GradeDashboardView({
                 type="button"
                 onClick={() => setTagFilter(isFilterActive ? 'all' : filterKey)}
                 title={`${tag} 학생만 보기 (${count}명)`}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors duration-150 cursor-pointer ${
+                className={`h-7 px-2 rounded text-[11px] font-medium flex items-center justify-between gap-1.5 min-w-0 transition-colors duration-150 cursor-pointer ${
                   isFilterActive
                     ? 'bg-[#0062CC] text-white'
                     : 'bg-[var(--color-surface)] border border-[var(--color-border-subtle)] text-[var(--color-text-primary)] hover:border-[#0062CC]/40'
                 }`}
               >
-                <span>{tag}</span>
+                <span className="truncate">{tag}</span>
                 <span
-                  className={`font-mono-num font-bold ${
+                  className={`font-mono-num font-bold shrink-0 ${
                     isFilterActive ? 'text-white/90' : 'text-[var(--color-primary)]'
                   }`}
                 >
@@ -1205,7 +1209,15 @@ export function GradeDashboardView({
 
   const renderConsiderationSummaryTable = () => (
     <div className="overflow-x-auto">
-      <table className="w-full text-left border-collapse text-xs">
+      <table className="w-full table-fixed min-w-[540px] text-left border-collapse text-xs">
+        <colgroup>
+          <col className="w-[152px]" />
+          {analysis.newClasses.map((nc) => (
+            <col key={nc.classNumber} />
+          ))}
+          {boardConsiderationSummary.hasUnassignedColumn && <col />}
+          <col className="w-[68px]" />
+        </colgroup>
         <thead>
           <tr className="border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/35 text-2xs font-semibold text-[var(--color-text-secondary)]">
             <th className="py-2 px-3.5 whitespace-nowrap">배정참고사항</th>
@@ -1385,7 +1397,7 @@ export function GradeDashboardView({
           setDraggingStudent(null);
           setDragOverClass(null);
         }}
-        className={`group text-left rounded-lg border ${tilePadClass} transition-colors duration-150 cursor-grab active:cursor-grabbing select-none ${
+        className={`group h-full flex flex-col justify-between text-left rounded-lg border ${tilePadClass} transition-colors duration-150 cursor-grab active:cursor-grabbing select-none ${
           isLinkedDragHighlight
             ? 'bg-teal-500/15 border-teal-500 ring-1 ring-teal-500/60'
             : conflict?.severity === 'error'
@@ -1398,10 +1410,12 @@ export function GradeDashboardView({
         }`}
       >
         <div className="flex items-center justify-between gap-1 min-w-0">
-          <div className="flex items-baseline gap-1 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             {newNum !== undefined && (
               <span
-                className={`font-mono-num ${tileMetaClass} shrink-0 ${
+                className={`font-mono-num ${tileMetaClass} ${
+                  scale >= 1 ? 'w-5' : 'w-4'
+                } text-right shrink-0 ${
                   isTransfer
                     ? 'font-bold text-amber-700 dark:text-amber-300'
                     : 'text-[var(--color-text-muted)]'
@@ -1410,16 +1424,16 @@ export function GradeDashboardView({
                 {newNum}
               </span>
             )}
-            <span className={`${tileNameClass} font-semibold leading-tight text-[var(--color-text-primary)] whitespace-nowrap`}>
+            <span className={`${tileNameClass} font-semibold leading-tight text-[var(--color-text-primary)] truncate`}>
               {student.name}
             </span>
           </div>
           <Gender3DIcon gender={student.gender} size={tileIconSize} />
         </div>
 
-        <div className={`mt-1 flex items-center justify-between gap-1 ${tileMetaClass} leading-none min-w-0`}>
+        <div className={`mt-1.5 flex items-center justify-between gap-1 ${tileMetaClass} leading-none min-w-0`}>
           <span
-            className={`inline-flex items-center px-1 py-0.5 rounded font-mono-num font-bold shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+            className={`inline-flex items-center justify-center min-w-[2.25rem] px-1 py-0.5 rounded font-mono-num font-bold shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
           >
             {student.currentClass}-{student.studentNumber}
           </span>
@@ -1475,10 +1489,10 @@ export function GradeDashboardView({
       </div>
 
       {/* 1.5 KPI Summary Strip (Flat 4-column bar) */}
-      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--color-border-subtle)] overflow-hidden">
-        <div className="px-4 py-3">
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] grid grid-cols-2 lg:grid-cols-4 overflow-hidden">
+        <div className="px-4 py-3 flex flex-col justify-center border-r border-b lg:border-b-0 border-[var(--color-border-subtle)]">
           <div className="text-2xs font-medium text-[var(--color-text-secondary)]">편성 대상 인원</div>
-          <div className="mt-1 flex items-center gap-2">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="text-lg font-bold font-mono-num text-[var(--color-text-primary)]">
               {analysis.totalActive}명
             </span>
@@ -1493,15 +1507,15 @@ export function GradeDashboardView({
                 {analysis.totalFemale}
               </span>
             </span>
+            {analysis.transferredStudents.length > 0 && (
+              <span className="text-2xs font-mono-num text-[var(--color-warning)]">
+                · 전출 {analysis.transferredStudents.length}
+              </span>
+            )}
           </div>
-          {analysis.transferredStudents.length > 0 && (
-            <div className="mt-0.5 text-2xs font-mono-num text-[var(--color-warning)]">
-              전출예정 {analysis.transferredStudents.length}명 (맨 끝번호)
-            </div>
-          )}
         </div>
 
-        <div className="px-4 py-3">
+        <div className="px-4 py-3 flex flex-col justify-center border-b lg:border-b-0 lg:border-r border-[var(--color-border-subtle)]">
           <div className="flex items-center justify-between text-2xs font-medium text-[var(--color-text-secondary)]">
             <span>편성 진행률</span>
             <span className="font-mono-num">
@@ -1521,7 +1535,7 @@ export function GradeDashboardView({
           </div>
         </div>
 
-        <div className="px-4 py-3">
+        <div className="px-4 py-3 flex flex-col justify-center border-r border-[var(--color-border-subtle)]">
           <div className="text-2xs font-medium text-[var(--color-text-secondary)]">충돌 · 주의 현황</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span
@@ -1547,7 +1561,7 @@ export function GradeDashboardView({
           </div>
         </div>
 
-        <div className="px-4 py-3">
+        <div className="px-4 py-3 flex flex-col justify-center">
           <div className="text-2xs font-medium text-[var(--color-text-secondary)]">반별 입력 완료</div>
           <div className="mt-1 flex items-baseline gap-1.5">
             <span className="text-lg font-bold font-mono-num text-[var(--color-text-primary)]">
@@ -1601,11 +1615,11 @@ export function GradeDashboardView({
       {/* 2. Clean Control Bar (Row 1: View Mode / Row 2 on small screens: Search & Filter) */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pb-3 border-b border-[var(--color-border-subtle)]">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
+          <div className="h-8 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
             <button
               type="button"
               onClick={() => setWorkspaceTab('board')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+              className={`h-7 px-3 inline-flex items-center rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                 workspaceTab === 'board'
                   ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -1616,7 +1630,7 @@ export function GradeDashboardView({
             <button
               type="button"
               onClick={() => setWorkspaceTab('originTable')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+              className={`h-7 px-3 inline-flex items-center rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                 workspaceTab === 'originTable'
                   ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -1628,7 +1642,7 @@ export function GradeDashboardView({
 
           {workspaceTab === 'board' && (
             <div className="inline-flex flex-wrap items-center gap-1.5">
-              <div className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
+              <div className="h-8 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
                 {(
                   [
                     ['byOrigin', '기존반순'],
@@ -1640,7 +1654,7 @@ export function GradeDashboardView({
                     key={val}
                     type="button"
                     onClick={() => setBoardViewStyle(val)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                    className={`h-7 px-2.5 inline-flex items-center rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                       boardViewStyle === val
                         ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                         : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -1653,7 +1667,7 @@ export function GradeDashboardView({
 
               {layoutOptions.length > 0 && (
                 <div
-                  className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
+                  className="h-8 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
                   role="group"
                   aria-label="반 배치 열 수 선택"
                 >
@@ -1664,7 +1678,7 @@ export function GradeDashboardView({
                       type="button"
                       onClick={() => handleSelectBoardColumnsMode(opt.value)}
                       title={opt.title}
-                      className={`px-2 py-1 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      className={`h-7 px-2 inline-flex items-center rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                         isLayoutOptionActive(opt.value)
                           ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                           : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -1805,7 +1819,7 @@ export function GradeDashboardView({
             {/* New Classes Board */}
             <div className="overflow-x-auto pb-1">
               <div
-                className="grid gap-[clamp(0.5rem,0.35rem+0.4vw,0.85rem)] items-start"
+                className="grid gap-[clamp(0.5rem,0.35rem+0.4vw,0.85rem)] items-stretch"
                 style={{
                   gridTemplateColumns: `repeat(${effectiveBoardCols}, minmax(${normalBoardMinColWidth}, 1fr))`,
                 }}
@@ -1856,7 +1870,7 @@ export function GradeDashboardView({
                             : 'border-[var(--color-border)]'
                       }`}
                     >
-                      <div className="px-3.5 py-3 border-b border-[var(--color-border-subtle)]">
+                      <div className="px-3.5 py-3 border-b border-[var(--color-border-subtle)] shrink-0">
                         <div className="flex items-baseline justify-between gap-2">
                           <h2 className="text-base font-bold text-[var(--color-text-primary)]">
                             {newClassName}
@@ -1923,7 +1937,7 @@ export function GradeDashboardView({
                         )}
                       </div>
 
-                      <div className="max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto min-h-[10rem]">
+                      <div className="flex-1 max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto min-h-[10rem]">
                         {renderNewClassStudentList(orderedVisible)}
                       </div>
 
@@ -2033,117 +2047,122 @@ export function GradeDashboardView({
               </button>
 
               {unassignedOpen && (
-                <div className="border-t border-[var(--color-border-subtle)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--color-border-subtle)]">
-                  {unassignedByClass.map((group) => {
-                    const theme = getClassColorTheme(group.classNumber);
-                    return (
-                      <div key={group.classNumber} className="min-w-0">
-                        <div className="px-3 py-2 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className={`w-2 h-2 rounded-xs shrink-0 ${theme.swatchBg}`} />
-                            <span className={`text-xs font-bold ${theme.titleText} shrink-0`}>
-                              {group.classNumber}반
-                            </span>
-                            {group.teacherName && (
-                              <span className="text-2xs text-[var(--color-text-secondary)] truncate">
-                                {group.teacherName}
+                <div className="border-t border-[var(--color-border-subtle)] overflow-hidden">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 -mr-px -mb-px">
+                    {unassignedByClass.map((group) => {
+                      const theme = getClassColorTheme(group.classNumber);
+                      return (
+                        <div
+                          key={group.classNumber}
+                          className="min-w-0 flex flex-col border-r border-b border-[var(--color-border-subtle)]"
+                        >
+                          <div className="px-3 py-2 bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-1 shrink-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`w-2 h-2 rounded-xs shrink-0 ${theme.swatchBg}`} />
+                              <span className={`text-xs font-bold ${theme.titleText} shrink-0`}>
+                                {group.classNumber}반
                               </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="inline-flex items-center gap-1 text-2xs font-mono-num text-[var(--color-text-secondary)]">
-                              {group.totalUnassigned > 0 && (
-                                <>
-                                  <span className="text-sky-700 dark:text-sky-400">
-                                    남{group.maleCount}
-                                  </span>
-                                  <span className="text-rose-700 dark:text-rose-400">
-                                    여{group.femaleCount}
-                                  </span>
-                                </>
+                              {group.teacherName && (
+                                <span className="text-2xs text-[var(--color-text-secondary)] truncate">
+                                  {group.teacherName}
+                                </span>
                               )}
-                              <span className="font-semibold text-[var(--color-text-primary)]">
-                                {group.totalUnassigned}명
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="inline-flex items-center gap-1 text-2xs font-mono-num text-[var(--color-text-secondary)]">
+                                {group.totalUnassigned > 0 && (
+                                  <>
+                                    <span className="text-sky-700 dark:text-sky-400">
+                                      남{group.maleCount}
+                                    </span>
+                                    <span className="text-rose-700 dark:text-rose-400">
+                                      여{group.femaleCount}
+                                    </span>
+                                  </>
+                                )}
+                                <span className="font-semibold text-[var(--color-text-primary)]">
+                                  {group.totalUnassigned}명
+                                </span>
                               </span>
-                            </span>
-                            {group.totalUnassigned > 0 && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void handleAutoAssignSingleClass(group.classNumber, true)
-                                }
-                                title={`기존 ${group.classNumber}반 미배정 ${group.totalUnassigned}명 자동 균등 편성`}
-                                className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 disabled:opacity-40 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
-                              >
-                                <Wand2 className="w-3 h-3" />
-                                편성
-                              </button>
+                              {group.totalUnassigned > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleAutoAssignSingleClass(group.classNumber, true)
+                                  }
+                                  title={`기존 ${group.classNumber}반 미배정 ${group.totalUnassigned}명 자동 균등 편성`}
+                                  className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 disabled:opacity-40 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                                >
+                                  <Wand2 className="w-3 h-3" />
+                                  편성
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex-1 max-h-[clamp(12rem,28vh,20rem)] overflow-y-auto divide-y divide-[var(--color-border-subtle)]">
+                            {group.visibleStudents.length === 0 ? (
+                              <div className="py-5 text-center text-2xs text-[var(--color-text-muted)]">
+                                {group.totalUnassigned === 0 ? '배정 완료' : '일치 없음'}
+                              </div>
+                            ) : (
+                              group.visibleStudents.map((student) => (
+                                <div
+                                  key={student.id}
+                                  draggable
+                                  onDragStart={() =>
+                                    setDraggingStudent({
+                                      studentId: student.id,
+                                      originClass: student.currentClass,
+                                    })
+                                  }
+                                  onDragEnd={() => {
+                                    setDraggingStudent(null);
+                                    setDragOverClass(null);
+                                  }}
+                                  className="px-3 py-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.04] cursor-grab active:cursor-grabbing"
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-mono-num text-2xs text-[var(--color-text-secondary)] w-5 text-right shrink-0">
+                                        {student.studentNumber}
+                                      </span>
+                                      <Gender3DIcon gender={student.gender} size="sm" />
+                                      <span className="text-xs font-medium text-[var(--color-text-primary)] truncate">
+                                        {student.name}
+                                      </span>
+                                    </div>
+
+                                    <select
+                                      aria-label={`${student.name} 새 편성반 배정`}
+                                      value={0}
+                                      onChange={(e) =>
+                                        void handleMoveStudent(
+                                          student.id,
+                                          student.currentClass,
+                                          Number(e.target.value),
+                                        )
+                                      }
+                                      className="h-7 pointer-coarse:h-9 px-1.5 rounded-md border border-[#0062CC]/25 bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/15 text-2xs font-semibold text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 cursor-pointer shrink-0"
+                                    >
+                                      <option value={0}>배정</option>
+                                      {Array.from({ length: room.nextClassCount }, (_, i) => (
+                                        <option key={i + 1} value={i + 1}>
+                                          {getNewClassLabel(i + 1)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="pl-[1.625rem]">{renderStudentSubInfo(student)}</div>
+                                </div>
+                              ))
                             )}
                           </div>
                         </div>
-
-                        <div className="max-h-[clamp(12rem,28vh,20rem)] overflow-y-auto divide-y divide-[var(--color-border-subtle)]">
-                          {group.visibleStudents.length === 0 ? (
-                            <div className="py-5 text-center text-2xs text-[var(--color-text-muted)]">
-                              {group.totalUnassigned === 0 ? '배정 완료' : '일치 없음'}
-                            </div>
-                          ) : (
-                            group.visibleStudents.map((student) => (
-                              <div
-                                key={student.id}
-                                draggable
-                                onDragStart={() =>
-                                  setDraggingStudent({
-                                    studentId: student.id,
-                                    originClass: student.currentClass,
-                                  })
-                                }
-                                onDragEnd={() => {
-                                  setDraggingStudent(null);
-                                  setDragOverClass(null);
-                                }}
-                                className="px-3 py-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.04] cursor-grab active:cursor-grabbing"
-                              >
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <span className="font-mono-num text-2xs text-[var(--color-text-secondary)] w-4 text-right shrink-0">
-                                      {student.studentNumber}
-                                    </span>
-                                    <span className="text-xs font-medium text-[var(--color-text-primary)] truncate">
-                                      {student.name}
-                                    </span>
-                                    <Gender3DIcon gender={student.gender} size="sm" />
-                                  </div>
-
-                                  <select
-                                    aria-label={`${student.name} 새 편성반 배정`}
-                                    value={0}
-                                    onChange={(e) =>
-                                      void handleMoveStudent(
-                                        student.id,
-                                        student.currentClass,
-                                        Number(e.target.value),
-                                      )
-                                    }
-                                    className="h-7 pointer-coarse:h-9 px-1.5 rounded-md border border-[#0062CC]/25 bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/15 text-2xs font-semibold text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 cursor-pointer shrink-0"
-                                  >
-                                    <option value={0}>배정</option>
-                                    {Array.from({ length: room.nextClassCount }, (_, i) => (
-                                      <option key={i + 1} value={i + 1}>
-                                        {getNewClassLabel(i + 1)}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div className="pl-5">{renderStudentSubInfo(student)}</div>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>
@@ -2151,7 +2170,7 @@ export function GradeDashboardView({
         </>
       ) : (
         /* TAB 2: Responsive Multi-Column Grid (Eliminates nested X+Y scrolling) */
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 items-start">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 items-stretch">
           {sheets.map((sheet) => {
             const theme = getClassColorTheme(sheet.classNumber);
             const studentsInSheet = sheet.students
@@ -2171,9 +2190,9 @@ export function GradeDashboardView({
             return (
               <div
                 key={sheet.classNumber}
-                className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden min-w-0"
+                className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] overflow-hidden min-w-0 flex flex-col"
               >
-                <div className="px-3.5 py-2.5 border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-2">
+                <div className="px-3.5 py-2.5 border-b border-[var(--color-border-subtle)] flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className={`w-2 h-2 rounded-xs shrink-0 ${theme.swatchBg}`} />
                     <h3 className="text-sm font-bold text-[var(--color-text-primary)] shrink-0">
@@ -2220,7 +2239,7 @@ export function GradeDashboardView({
                   </div>
                 </div>
 
-                <div className="divide-y divide-[var(--color-border-subtle)] max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto">
+                <div className="flex-1 divide-y divide-[var(--color-border-subtle)] max-h-[clamp(22rem,56vh,42rem)] overflow-y-auto">
                   {studentsInSheet.length === 0 ? (
                     <div className="py-10 text-center text-2xs text-[var(--color-text-muted)]">
                       표시할 학생 없음
@@ -2228,6 +2247,10 @@ export function GradeDashboardView({
                   ) : (
                     studentsInSheet.map((student) => {
                       const conflict = conflictStudentMap.get(student.id);
+                      const assignedNewNum =
+                        student.assignedClass > 0
+                          ? newNumberByStudentId.get(student.id)
+                          : undefined;
                       return (
                         <div
                           key={student.id}
@@ -2251,13 +2274,13 @@ export function GradeDashboardView({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-mono-num text-2xs text-[var(--color-text-secondary)] w-4 text-right shrink-0">
+                              <span className="font-mono-num text-2xs text-[var(--color-text-secondary)] w-5 text-right shrink-0">
                                 {student.studentNumber}
                               </span>
+                              <Gender3DIcon gender={student.gender} size="md" />
                               <span className="text-xs font-medium text-[var(--color-text-primary)] truncate">
                                 {student.name}
                               </span>
-                              <Gender3DIcon gender={student.gender} size="md" />
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -2272,7 +2295,7 @@ export function GradeDashboardView({
                                     Number(e.target.value),
                                   )
                                 }
-                                className={`h-7 pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
+                                className={`w-[4.75rem] h-7 pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
                                   student.assignedClass > 0
                                     ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
                                     : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)]'
@@ -2285,38 +2308,44 @@ export function GradeDashboardView({
                                   </option>
                                 ))}
                               </select>
-                              {student.assignedClass > 0 && newNumberByStudentId.has(student.id) && (
-                                <span
-                                  className={`font-mono-num text-2xs shrink-0 ${
-                                    isTransferStudent(student)
+                              <span
+                                className={`w-7 text-right font-mono-num text-2xs shrink-0 ${
+                                  assignedNewNum !== undefined
+                                    ? isTransferStudent(student)
                                       ? 'font-bold text-amber-700 dark:text-amber-300'
                                       : 'text-[var(--color-text-secondary)]'
-                                  }`}
-                                  title={
-                                    isTransferStudent(student)
-                                      ? `신배정반 ${newNumberByStudentId.get(student.id)}번 (전출예정 맨 끝번호)`
-                                      : `신배정반 ${newNumberByStudentId.get(student.id)}번`
-                                  }
-                                >
-                                  {newNumberByStudentId.get(student.id)}번
-                                </span>
-                              )}
-                              {conflict ? (
-                                <span
-                                  className={`text-2xs font-semibold ${
-                                    conflict.severity === 'warning'
-                                      ? 'text-[var(--color-warning)]'
-                                      : 'text-[var(--color-danger)]'
-                                  }`}
-                                >
-                                  {conflict.severity === 'warning' ? '주의' : '충돌'}
-                                </span>
-                              ) : student.assignedClass > 0 ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-success)]" />
-                              ) : null}
+                                    : 'text-[var(--color-text-muted)]'
+                                }`}
+                                title={
+                                  assignedNewNum !== undefined
+                                    ? isTransferStudent(student)
+                                      ? `신배정반 ${assignedNewNum}번 (전출예정 맨 끝번호)`
+                                      : `신배정반 ${assignedNewNum}번`
+                                    : '미배정'
+                                }
+                              >
+                                {assignedNewNum !== undefined ? `${assignedNewNum}번` : '—'}
+                              </span>
+                              <span className="w-7 flex items-center justify-center shrink-0">
+                                {conflict ? (
+                                  <span
+                                    className={`text-2xs font-semibold ${
+                                      conflict.severity === 'warning'
+                                        ? 'text-[var(--color-warning)]'
+                                        : 'text-[var(--color-danger)]'
+                                    }`}
+                                  >
+                                    {conflict.severity === 'warning' ? '주의' : '충돌'}
+                                  </span>
+                                ) : student.assignedClass > 0 ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--color-success)]" />
+                                ) : (
+                                  <span className="text-2xs text-[var(--color-text-muted)]">—</span>
+                                )}
+                              </span>
                             </div>
                           </div>
-                          <div className="pl-5">{renderStudentSubInfo(student)}</div>
+                          <div className="pl-[1.625rem]">{renderStudentSubInfo(student)}</div>
                         </div>
                       );
                     })
@@ -2439,7 +2468,7 @@ export function GradeDashboardView({
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               {/* Fullscreen Display Mode: Tile Grid vs Detailed List */}
               <div
-                className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
+                className="h-7 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
                 role="group"
                 aria-label="전체 화면 보기 방식"
               >
@@ -2447,7 +2476,7 @@ export function GradeDashboardView({
                   type="button"
                   onClick={() => handleSelectFullscreenMode('tile')}
                   title="학생별 이름 타일 격자 보기"
-                  className={`px-2 py-1 rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                  className={`h-6 px-2 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                     fullscreenMode === 'tile'
                       ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                       : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -2459,7 +2488,7 @@ export function GradeDashboardView({
                   type="button"
                   onClick={() => handleSelectFullscreenMode('list')}
                   title="학생별 상세 명단·반 이동 선택 보기"
-                  className={`px-2 py-1 rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                  className={`h-6 px-2 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                     fullscreenMode === 'list'
                       ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                       : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -2471,7 +2500,7 @@ export function GradeDashboardView({
 
               {/* Font & Tile Size Stepper */}
               <div
-                className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
+                className="h-7 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
                 role="group"
                 aria-label="학생 이름 및 칸 크기 조절"
               >
@@ -2480,7 +2509,7 @@ export function GradeDashboardView({
                   disabled={fullscreenScale === 0}
                   onClick={() => handleChangeFullscreenScale(fullscreenScale - 1)}
                   title="글자·칸 작게"
-                  className="px-1.5 py-1 rounded-md text-2xs font-bold text-[var(--color-text-primary)] hover:bg-[var(--color-surface)] disabled:opacity-35 disabled:pointer-events-none transition-colors duration-150 cursor-pointer"
+                  className="h-6 px-1.5 inline-flex items-center rounded-md text-2xs font-bold text-[var(--color-text-primary)] hover:bg-[var(--color-surface)] disabled:opacity-35 disabled:pointer-events-none transition-colors duration-150 cursor-pointer"
                 >
                   가-
                 </button>
@@ -2488,7 +2517,7 @@ export function GradeDashboardView({
                   type="button"
                   onClick={() => handleChangeFullscreenScale(0)}
                   title="기본 크기(100%)로 되돌리기"
-                  className="w-10 py-1 rounded-md font-mono-num text-[11px] font-semibold text-center text-[var(--color-text-primary)] hover:bg-[var(--color-surface)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                  className="h-6 w-10 inline-flex items-center justify-center rounded-md font-mono-num text-[11px] font-semibold text-center text-[var(--color-text-primary)] hover:bg-[var(--color-surface)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
                 >
                   {FULLSCREEN_SCALE_LABELS[fullscreenScale]}
                 </button>
@@ -2497,14 +2526,14 @@ export function GradeDashboardView({
                   disabled={fullscreenScale === 3}
                   onClick={() => handleChangeFullscreenScale(fullscreenScale + 1)}
                   title="글자·칸 크게"
-                  className="px-1.5 py-1 rounded-md text-2xs font-bold text-[var(--color-text-primary)] hover:bg-[var(--color-surface)] disabled:opacity-35 disabled:pointer-events-none transition-colors duration-150 cursor-pointer"
+                  className="h-6 px-1.5 inline-flex items-center rounded-md text-2xs font-bold text-[var(--color-text-primary)] hover:bg-[var(--color-surface)] disabled:opacity-35 disabled:pointer-events-none transition-colors duration-150 cursor-pointer"
                 >
                   가+
                 </button>
               </div>
 
               {/* Sort control */}
-              <div className="inline-flex p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
+              <div className="h-7 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
                 {(
                   [
                     ['byOrigin', '기존반순'],
@@ -2516,7 +2545,7 @@ export function GradeDashboardView({
                     key={val}
                     type="button"
                     onClick={() => setBoardViewStyle(val)}
-                    className={`px-2 py-1 rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                    className={`h-6 px-2 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                       boardViewStyle === val
                         ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                         : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
@@ -2529,7 +2558,7 @@ export function GradeDashboardView({
 
               {layoutOptions.length > 0 && (
                 <div
-                  className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
+                  className="h-7 inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08]"
                   role="group"
                   aria-label="전체 화면 반 배치 열 수 선택"
                 >
@@ -2540,7 +2569,7 @@ export function GradeDashboardView({
                       type="button"
                       onClick={() => handleSelectBoardColumnsMode(opt.value)}
                       title={opt.title}
-                      className={`px-2 py-1 rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                      className={`h-6 px-2 inline-flex items-center rounded-md text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                         isLayoutOptionActive(opt.value)
                           ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs'
                           : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'

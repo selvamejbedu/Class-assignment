@@ -25,9 +25,41 @@ import {
   type UserRoomRef,
 } from '../types/classAssignment';
 
-export function buildRoomId(academicYear: number, grade: number, passcode: string): string {
+export function normalizeSchoolName(schoolName: string): string {
+  return clampString(schoolName, 60);
+}
+
+function hashSchoolKey(schoolName: string): string {
+  const normalized = normalizeSchoolName(schoolName).replace(/\s+/g, '').toLowerCase();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i + 1) * 31;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(36).padStart(7, '0');
+  const part2 = (h2 >>> 0).toString(36).padStart(7, '0');
+  return `${part1}${part2}`.slice(0, 12);
+}
+
+export function buildLegacyRoomId(academicYear: number, grade: number, passcode: string): string {
   const cleanPass = passcode.replace(/[^0-9]/g, '').slice(0, 4);
   return `y${academicYear}_g${grade}_p${cleanPass}`;
+}
+
+export function buildRoomId(
+  academicYear: number,
+  grade: number,
+  passcode: string,
+  schoolName?: string,
+): string {
+  const base = buildLegacyRoomId(academicYear, grade, passcode);
+  const cleanSchool = normalizeSchoolName(schoolName ?? '');
+  if (!cleanSchool) return base;
+  return `${base}_s${hashSchoolKey(cleanSchool)}`;
 }
 
 function clampString(value: string, max: number): string {
@@ -144,9 +176,13 @@ export async function createGradeRoom(input: CreateRoomInput, user: User): Promi
   const nextClassCount = Math.min(12, Math.max(1, Math.floor(input.nextClassCount)));
   const maxStudentsPerClass = Math.min(45, Math.max(1, Math.floor(input.maxStudentsPerClass)));
 
-  const roomId = buildRoomId(academicYear, grade, passcode);
+  const schoolName = normalizeSchoolName(input.schoolName || '');
+  if (!schoolName) {
+    throw new Error('초등학교 이름을 입력해 주세요.');
+  }
+
+  const roomId = buildRoomId(academicYear, grade, passcode, schoolName);
   const displayName = clampString(user.displayName || user.email?.split('@')[0] || '선생님', 60) || '선생님';
-  const schoolName = clampString(input.schoolName || DEFAULT_SCHOOL_NAME, 60) || DEFAULT_SCHOOL_NAME;
 
   // Pre-check if current user is already a member/owner of this roomId
   const memberRef = doc(db, 'rooms', roomId, 'members', user.uid);
@@ -206,6 +242,7 @@ export async function createGradeRoom(input: CreateRoomInput, user: User): Promi
     displayName,
     role: 'owner',
     passcodeAttempt: passcode,
+    schoolNameAttempt: schoolName,
     assignedHomeroom: 0,
     joinedAt: now,
   });
@@ -255,96 +292,131 @@ export async function createGradeRoom(input: CreateRoomInput, user: User): Promi
 }
 
 export async function joinGradeRoom(
+  schoolName: string,
   academicYear: number,
   grade: number,
   passcode: string,
   user: User,
   teacherNameOverride?: string,
 ): Promise<{ roomId: string; ok: boolean; message?: string }> {
-  const cleanPass = passcode.replace(/[^0-9]/g, '').slice(0, 4);
-  if (!/^[0-9]{4}$/.test(cleanPass)) {
-    return { roomId: '', ok: false, message: '4자리 숫자 비밀번호를 정확히 입력해 주세요.' };
+  const cleanSchool = normalizeSchoolName(schoolName);
+  if (!cleanSchool) {
+    return { roomId: '', ok: false, message: '초등학교 이름을 입력해 주세요.' };
   }
 
-  const roomId = buildRoomId(academicYear, grade, cleanPass);
+  const cleanPass = passcode.replace(/[^0-9]/g, '').slice(0, 4);
+  if (!/^[0-9]{4}$/.test(cleanPass)) {
+    return { roomId: '', ok: false, message: '4자리 입장 코드를 정확히 입력해 주세요.' };
+  }
+
+  const cleanYear = Math.min(2099, Math.max(2020, Math.floor(academicYear)));
+  const cleanGrade = Math.min(5, Math.max(0, Math.floor(grade)));
+
+  const scopedRoomId = buildRoomId(cleanYear, cleanGrade, cleanPass, cleanSchool);
+  const legacyRoomId = buildLegacyRoomId(cleanYear, cleanGrade, cleanPass);
+  const candidateRoomIds =
+    scopedRoomId === legacyRoomId ? [scopedRoomId] : [scopedRoomId, legacyRoomId];
+
   const displayName =
     clampString(
       teacherNameOverride || user.displayName || user.email?.split('@')[0] || '담임교사',
       60,
     ) || '담임교사';
 
-  const memberRef = doc(db, 'rooms', roomId, 'members', user.uid);
-  let alreadyMember = false;
-  let existingRole: 'owner' | 'teacher' = 'teacher';
+  let matchedRoomId = '';
+  let matchedRoomData: GradeRoom | null = null;
+  let matchedRole: 'owner' | 'teacher' = 'teacher';
 
-  try {
-    const existingMemberSnap = await getDoc(memberRef);
-    if (existingMemberSnap.exists()) {
-      alreadyMember = true;
-      const mData = existingMemberSnap.data();
-      if (mData?.role === 'owner') {
-        existingRole = 'owner';
+  for (const candidateId of candidateRoomIds) {
+    const memberRef = doc(db, 'rooms', candidateId, 'members', user.uid);
+    let alreadyMember = false;
+    let existingRole: 'owner' | 'teacher' = 'teacher';
+
+    try {
+      const existingMemberSnap = await getDoc(memberRef);
+      if (existingMemberSnap.exists()) {
+        alreadyMember = true;
+        const mData = existingMemberSnap.data();
+        if (mData?.role === 'owner') {
+          existingRole = 'owner';
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `rooms/${candidateId}/members/${user.uid}`);
+    }
+
+    if (!alreadyMember) {
+      try {
+        await setDoc(memberRef, {
+          uid: user.uid,
+          displayName,
+          role: 'teacher',
+          passcodeAttempt: cleanPass,
+          schoolNameAttempt: cleanSchool,
+          assignedHomeroom: 0,
+          joinedAt: serverTimestamp(),
+        });
+      } catch {
+        continue;
       }
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `rooms/${roomId}/members/${user.uid}`);
-  }
 
-  if (!alreadyMember) {
+    // Verify room metadata matches schoolName, academicYear, grade, and passcode
+    const roomRef = doc(db, 'rooms', candidateId);
     try {
-      await setDoc(memberRef, {
-        uid: user.uid,
-        displayName,
-        role: 'teacher',
-        passcodeAttempt: cleanPass,
-        assignedHomeroom: 0,
-        joinedAt: serverTimestamp(),
-      });
+      const roomSnap = await getDoc(roomRef);
+      if (!roomSnap.exists()) {
+        continue;
+      }
+      const roomData = roomSnap.data() as GradeRoom;
+      if (
+        normalizeSchoolName(roomData.schoolName) !== cleanSchool ||
+        roomData.academicYear !== cleanYear ||
+        roomData.grade !== cleanGrade ||
+        roomData.passcode !== cleanPass
+      ) {
+        continue;
+      }
+      matchedRoomId = candidateId;
+      matchedRoomData = roomData;
+      matchedRole = existingRole;
+      break;
     } catch {
-      return {
-        roomId,
-        ok: false,
-        message: '해당 학년도·학년 방을 찾을 수 없거나 4자리 비밀번호가 일치하지 않습니다.',
-      };
+      continue;
     }
   }
 
-  // Fetch room metadata now that we are a verified member
-  const roomRef = doc(db, 'rooms', roomId);
-  let roomData: GradeRoom | null = null;
-  try {
-    const roomSnap = await getDoc(roomRef);
-    if (!roomSnap.exists()) {
-      return {
-        roomId,
-        ok: false,
-        message: '학년 방 정보를 불러올 수 없습니다.',
-      };
-    }
-    roomData = roomSnap.data() as GradeRoom;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `rooms/${roomId}`);
+  if (!matchedRoomId || !matchedRoomData) {
+    return {
+      roomId: '',
+      ok: false,
+      message: '입력하신 초등학교 이름, 학년도, 학년 또는 4자리 코드가 일치하는 방을 찾을 수 없습니다.',
+    };
   }
 
   // Ensure userRooms shortcut exists
-  const userRoomRef = doc(db, 'userRooms', user.uid, 'joined', roomId);
+  const userRoomRef = doc(db, 'userRooms', user.uid, 'joined', matchedRoomId);
   try {
     const existingShortcut = await getDoc(userRoomRef);
-    if (!existingShortcut.exists() && roomData) {
+    if (!existingShortcut.exists()) {
       await setDoc(userRoomRef, {
-        roomId,
-        schoolName: clampString(roomData.schoolName || DEFAULT_SCHOOL_NAME, 60),
-        academicYear: roomData.academicYear,
-        grade: roomData.grade,
-        role: existingRole,
+        roomId: matchedRoomId,
+        schoolName: clampString(matchedRoomData.schoolName || DEFAULT_SCHOOL_NAME, 60),
+        academicYear: matchedRoomData.academicYear,
+        grade: matchedRoomData.grade,
+        role: matchedRole,
         joinedAt: serverTimestamp(),
       });
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `userRooms/${user.uid}/joined/${roomId}`);
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `userRooms/${user.uid}/joined/${matchedRoomId}`,
+    );
   }
 
-  return { roomId, ok: true };
+  return { roomId: matchedRoomId, ok: true };
 }
 
 export function subscribeUserRooms(
