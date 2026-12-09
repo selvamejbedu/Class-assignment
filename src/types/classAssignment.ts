@@ -133,6 +133,28 @@ export interface UserRoomRef {
   nextClassCount?: number;
 }
 
+export type AssignmentPlanSlotId = 'plan_1' | 'plan_2' | 'plan_3';
+
+export type AssignmentPlanId = 'default' | AssignmentPlanSlotId;
+
+export const ASSIGNMENT_PLAN_SLOTS: readonly AssignmentPlanSlotId[] = [
+  'plan_1',
+  'plan_2',
+  'plan_3',
+] as const;
+
+export interface AssignmentPlan {
+  planId: AssignmentPlanSlotId;
+  roomId: string;
+  label: string;
+  nextClassCount: number;
+  maxStudentsPerClass: number;
+  assignments: Record<string, number>;
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: unknown;
+}
+
 export interface ConflictAlert {
   id: string;
   type: 'homonym' | 'separation' | 'twin' | 'quota' | 'together';

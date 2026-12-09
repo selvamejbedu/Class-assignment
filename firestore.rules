@@ -125,6 +125,26 @@ service cloud.firestore {
         && data.joinedAt is timestamp;
     }
 
+    function isValidAssignmentPlan(data) {
+      return data.keys().hasAll([
+          'planId', 'roomId', 'label', 'nextClassCount', 'maxStudentsPerClass',
+          'assignments', 'updatedBy', 'updatedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'planId', 'roomId', 'label', 'nextClassCount', 'maxStudentsPerClass',
+          'assignments', 'updatedBy', 'updatedByName', 'updatedAt'
+        ])
+        && data.planId is string && data.planId.size() == 6 && data.planId in ['plan_1', 'plan_2', 'plan_3']
+        && data.roomId is string && data.roomId.size() >= 5 && data.roomId.size() <= 64 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
+        && data.nextClassCount is int && data.nextClassCount >= 1 && data.nextClassCount <= 12
+        && data.maxStudentsPerClass is int && data.maxStudentsPerClass >= 1 && data.maxStudentsPerClass <= 45
+        && data.assignments is map && data.assignments.size() <= 540
+        && data.updatedBy is string && data.updatedBy == request.auth.uid && isValidId(data.updatedBy)
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 60
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection: /rooms/{roomId}
     // =========================================================================
@@ -276,6 +296,50 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(classId)
           && get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid;
+      }
+
+      // =======================================================================
+      // Subcollection: /rooms/{roomId}/plans/{planId} (Emergency Multi-Plan)
+      // =======================================================================
+      match /plans/{planId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(planId)
+          && planId in ['plan_1', 'plan_2', 'plan_3']
+          && isRoomMember(roomId);
+
+        // Pillar 8: Zero blanket list queries; subscribe deterministically to plan_1..3
+        allow list: if false;
+
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(planId)
+          && planId in ['plan_1', 'plan_2', 'plan_3']
+          && isValidAssignmentPlan(incoming())
+          && incoming().roomId == roomId
+          && incoming().planId == planId
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId);
+
+        allow update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(planId)
+          && planId in ['plan_1', 'plan_2', 'plan_3']
+          && isValidAssignmentPlan(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().planId == existing().planId
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'nextClassCount', 'maxStudentsPerClass', 'assignments',
+            'updatedBy', 'updatedByName', 'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(planId)
+          && planId in ['plan_1', 'plan_2', 'plan_3']
+          && isRoomMember(roomId);
       }
     }
 

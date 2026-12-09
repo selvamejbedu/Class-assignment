@@ -25,6 +25,8 @@ import {
   hasTransferNote,
   isTransferStudent,
   isTransferTag,
+  type AssignmentPlan,
+  type AssignmentPlanId,
   type ClassSheet,
   type ClassStatus,
   type GradeAnalysis,
@@ -39,6 +41,7 @@ import {
   parseUploadedExcelFile,
 } from '../lib/assignmentEngine';
 import { saveClassSheet } from '../lib/roomService';
+import { AssignmentPlanBar } from './AssignmentPlanBar';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface ClassInputViewProps {
@@ -48,6 +51,17 @@ interface ClassInputViewProps {
   selectedClass: number;
   onSelectClass: (classNumber: number) => void;
   user: User;
+  plans: AssignmentPlan[];
+  activePlanId: AssignmentPlanId;
+  activePlan: AssignmentPlan | null;
+  onSelectPlan: (planId: AssignmentPlanId) => void;
+  onRequestCreatePlan: () => void;
+  onRequestEditPlan: (plan: AssignmentPlan) => void;
+  onRequestDeletePlan: (plan: AssignmentPlan) => void;
+  onSavePlanAssignments: (
+    plan: AssignmentPlan,
+    nextAssignments: Record<string, number>,
+  ) => Promise<void>;
   onNotify: (msg: string) => void;
   onGoToDashboard: () => void;
 }
@@ -109,6 +123,14 @@ export function ClassInputView({
   selectedClass,
   onSelectClass,
   user,
+  plans,
+  activePlanId,
+  activePlan,
+  onSelectPlan,
+  onRequestCreatePlan,
+  onRequestEditPlan,
+  onRequestDeletePlan,
+  onSavePlanAssignments,
   onNotify,
   onGoToDashboard,
 }: ClassInputViewProps) {
@@ -117,11 +139,19 @@ export function ClassInputView({
     [sheets, selectedClass],
   );
 
+  const effectiveNextClassCount = activePlan?.nextClassCount ?? room.nextClassCount;
+  const effectiveMaxStudentsPerClass =
+    activePlan?.maxStudentsPerClass ?? room.maxStudentsPerClass;
+
   const [draftStudents, setDraftStudents] = useState<StudentRecord[]>([]);
   const [draftTeacher, setDraftTeacher] = useState('');
   const [isDirty, setIsDirty] = useState(false);
+  const [planDraftAssignments, setPlanDraftAssignments] = useState<Record<string, number>>({});
+  const [isPlanDirty, setIsPlanDirty] = useState(false);
   const [hasRemoteUpdate, setHasRemoteUpdate] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const effectiveIsDirty = isDirty || (Boolean(activePlan) && isPlanDirty);
 
   // Raw draft text map so clearing digits doesn't fight the cursor
   const [numTextById, setNumTextById] = useState<Record<string, string>>({});
@@ -181,12 +211,45 @@ export function ClassInputView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedClassKeyRef = useRef<string>('');
   const loadedSigRef = useRef<string>('');
+  const loadedPlanKeyRef = useRef<string>('');
+  const loadedPlanSigRef = useRef<string>('');
 
   const fallbackTeacher = room.homeroomTeachers[selectedClass - 1] || '';
   const remoteSig = useMemo(
     () => buildSheetSignature(activeSheet, fallbackTeacher),
     [activeSheet, fallbackTeacher],
   );
+
+  const activePlanSig = useMemo(() => {
+    if (!activePlan) return '';
+    return JSON.stringify({
+      planId: activePlan.planId,
+      ncc: activePlan.nextClassCount,
+      max: activePlan.maxStudentsPerClass,
+      assignments: activePlan.assignments,
+    });
+  }, [activePlan]);
+
+  const syncPlanFromActive = (studentsSource: StudentRecord[], plan: AssignmentPlan | null) => {
+    if (!plan) {
+      setPlanDraftAssignments({});
+      setIsPlanDirty(false);
+      loadedPlanKeyRef.current = `${room.roomId}:${selectedClass}:default`;
+      loadedPlanSigRef.current = '';
+      return;
+    }
+    const nextMap: Record<string, number> = {};
+    for (const s of studentsSource) {
+      const cls = plan.assignments[s.id] ?? 0;
+      if (cls >= 1 && cls <= plan.nextClassCount) {
+        nextMap[s.id] = cls;
+      }
+    }
+    setPlanDraftAssignments(nextMap);
+    setIsPlanDirty(false);
+    loadedPlanKeyRef.current = `${room.roomId}:${selectedClass}:${plan.planId}`;
+    loadedPlanSigRef.current = activePlanSig;
+  };
 
   const syncFromActiveSheet = () => {
     if (!activeSheet) return;
@@ -202,6 +265,7 @@ export function ClassInputView({
     setAssignmentFilterClass('all');
     loadedClassKeyRef.current = `${room.roomId}:${selectedClass}`;
     loadedSigRef.current = remoteSig;
+    syncPlanFromActive(activeSheet.students, activePlan);
   };
 
   useEffect(() => {
@@ -220,6 +284,19 @@ export function ClassInputView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSheet, room.roomId, selectedClass, remoteSig, isDirty]);
+
+  useEffect(() => {
+    const targetPlanKey = `${room.roomId}:${selectedClass}:${activePlan?.planId ?? 'default'}`;
+    if (loadedPlanKeyRef.current !== targetPlanKey) {
+      syncPlanFromActive(draftStudents.length > 0 ? draftStudents : activeSheet?.students ?? [], activePlan);
+      return;
+    }
+    if (activePlanSig === loadedPlanSigRef.current) return;
+    if (!isPlanDirty) {
+      syncPlanFromActive(draftStudents, activePlan);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.roomId, selectedClass, activePlan, activePlanSig, activeSheet, isPlanDirty]);
 
   // Close open modals with Escape key
   useEffect(() => {
@@ -255,7 +332,7 @@ export function ClassInputView({
 
   const handleRequestClassTab = (targetClass: number) => {
     if (targetClass === selectedClass) return;
-    if (isDirty) {
+    if (effectiveIsDirty) {
       setPendingClassSwitch(targetClass);
       return;
     }
@@ -520,15 +597,18 @@ export function ClassInputView({
     setConfirmResetClassOpen(false);
     if (!activeSheet) {
       setDraftStudents([]);
+      setPlanDraftAssignments({});
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setEditingTagStudentId(null);
       setEditingRelation(null);
       setIsDirty(true);
+      setIsPlanDirty(false);
       onNotify(`${selectedClass}반 학생 명부를 초기화했습니다.`);
       return;
     }
 
+    const removedIds = new Set(activeSheet.students.map((s) => s.id));
     setSaving(true);
     try {
       await saveClassSheet(
@@ -541,12 +621,26 @@ export function ClassInputView({
         },
         user,
       );
+      if (removedIds.size > 0 && plans.length > 0) {
+        for (const p of plans) {
+          const hasRemoved = Object.keys(p.assignments).some((id) => removedIds.has(id));
+          if (hasRemoved) {
+            const nextAssignments: Record<string, number> = {};
+            for (const [id, cls] of Object.entries(p.assignments)) {
+              if (!removedIds.has(id)) nextAssignments[id] = cls;
+            }
+            await onSavePlanAssignments(p, nextAssignments);
+          }
+        }
+      }
       setDraftStudents([]);
+      setPlanDraftAssignments({});
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setEditingTagStudentId(null);
       setEditingRelation(null);
       setIsDirty(false);
+      setIsPlanDirty(false);
       setHasRemoteUpdate(false);
       onNotify(`${selectedClass}반 학생 명부를 초기화했습니다.`);
     } catch (err) {
@@ -649,10 +743,25 @@ export function ClassInputView({
       }
     }
 
-    setDraftStudents((prev) =>
-      prev.map((s) => (groupIds.has(s.id) ? { ...s, assignedClass: targetNewClass } : s)),
-    );
-    setIsDirty(true);
+    if (activePlan) {
+      setPlanDraftAssignments((prev) => {
+        const next = { ...prev };
+        groupIds.forEach((id) => {
+          if (targetNewClass >= 1 && targetNewClass <= effectiveNextClassCount) {
+            next[id] = targetNewClass;
+          } else {
+            delete next[id];
+          }
+        });
+        return next;
+      });
+      setIsPlanDirty(true);
+    } else {
+      setDraftStudents((prev) =>
+        prev.map((s) => (groupIds.has(s.id) ? { ...s, assignedClass: targetNewClass } : s)),
+      );
+      setIsDirty(true);
+    }
 
     if (groupIds.size > 1) {
       const names = Array.from(groupIds)
@@ -666,10 +775,14 @@ export function ClassInputView({
   };
 
   const handleLocalClassAutoAssign = (onlyUnassigned: boolean) => {
-    const normalizedDrafts = buildNormalizedDrafts().map((s) => ({
-      ...s,
-      currentClass: selectedClass,
-    }));
+    const normalizedDrafts = buildNormalizedDrafts().map((s) => {
+      const assigned = activePlan ? (planDraftAssignments[s.id] ?? 0) : s.assignedClass;
+      return {
+        ...s,
+        currentClass: selectedClass,
+        assignedClass: assigned >= 1 && assigned <= effectiveNextClassCount ? assigned : 0,
+      };
+    });
 
     if (normalizedDrafts.length === 0) {
       onNotify('먼저 학생 명부를 입력해 주세요.');
@@ -680,7 +793,7 @@ export function ClassInputView({
       (s) =>
         !s.assignedClass ||
         s.assignedClass < 1 ||
-        s.assignedClass > room.nextClassCount,
+        s.assignedClass > effectiveNextClassCount,
     ).length;
 
     if (onlyUnassigned && unassignedCount === 0) {
@@ -688,50 +801,82 @@ export function ClassInputView({
       return;
     }
 
-    const syntheticSheets: ClassSheet[] = sheets.map((sh) =>
-      sh.classNumber === selectedClass
-        ? {
-            ...sh,
-            teacherName: draftTeacher.trim(),
-            students: normalizedDrafts,
-          }
-        : sh,
-    );
+    const syntheticSheets: ClassSheet[] = sheets.map((sh) => {
+      if (sh.classNumber === selectedClass) {
+        return {
+          ...sh,
+          teacherName: draftTeacher.trim(),
+          students: normalizedDrafts,
+        };
+      }
+      if (activePlan) {
+        return {
+          ...sh,
+          students: sh.students.map((s) => {
+            const raw = activePlan.assignments[s.id] ?? 0;
+            return {
+              ...s,
+              assignedClass: raw >= 1 && raw <= effectiveNextClassCount ? raw : 0,
+            };
+          }),
+        };
+      }
+      return sh;
+    });
 
     const assignedSheets = autoAssignSingleClass(
       syntheticSheets,
       selectedClass,
-      room.nextClassCount,
-      room.maxStudentsPerClass,
+      effectiveNextClassCount,
+      effectiveMaxStudentsPerClass,
       { onlyUnassigned },
     );
 
     const updatedSheet = assignedSheets.find((sh) => sh.classNumber === selectedClass);
     if (!updatedSheet) return;
 
-    setDraftStudents(updatedSheet.students.map(hydrateStudent));
-    setIsDirty(true);
+    if (activePlan) {
+      const nextMap: Record<string, number> = {};
+      for (const s of updatedSheet.students) {
+        if (s.assignedClass >= 1 && s.assignedClass <= effectiveNextClassCount) {
+          nextMap[s.id] = s.assignedClass;
+        }
+      }
+      setPlanDraftAssignments(nextMap);
+      setIsPlanDirty(true);
+    } else {
+      setDraftStudents(updatedSheet.students.map(hydrateStudent));
+      setIsDirty(true);
+    }
     setAssignmentFilterClass('all');
     handleToggleAssignmentCol(true);
 
+    const planPrefix = activePlan ? `[${activePlan.label}] ` : '';
     if (onlyUnassigned) {
       onNotify(
-        `${selectedClass}반 미배정 ${unassignedCount}명을 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
+        `${planPrefix}${selectedClass}반 미배정 ${unassignedCount}명을 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
       );
     } else {
       onNotify(
-        `${selectedClass}반 전체(${normalizedDrafts.length}명)를 ${getNewClassRangeLabel(
-          room.nextClassCount,
+        `${planPrefix}${selectedClass}반 전체(${normalizedDrafts.length}명)를 ${getNewClassRangeLabel(
+          effectiveNextClassCount,
         )}에 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
       );
     }
   };
 
   const handleClearLocalAssignments = () => {
-    setDraftStudents((prev) => prev.map((s) => ({ ...s, assignedClass: 0 })));
-    setIsDirty(true);
+    if (activePlan) {
+      setPlanDraftAssignments({});
+      setIsPlanDirty(true);
+    } else {
+      setDraftStudents((prev) => prev.map((s) => ({ ...s, assignedClass: 0 })));
+      setIsDirty(true);
+    }
     setAssignmentFilterClass('all');
-    onNotify(`${selectedClass}반 가배정 내역을 비웠습니다. (저장 시 반영)`);
+    onNotify(
+      `${activePlan ? `[${activePlan.label}] ` : ''}${selectedClass}반 가배정 내역을 비웠습니다. (저장 시 반영)`,
+    );
   };
 
   const handleApplyPaste = () => {
@@ -825,6 +970,11 @@ export function ClassInputView({
   ): Promise<boolean> => {
     if (!activeSheet) return false;
     const validStudents = normalizedStudents.filter((s) => s.name.trim().length > 0);
+    const validIds = new Set(validStudents.map((s) => s.id));
+    const removedIds = new Set(
+      activeSheet.students.map((s) => s.id).filter((id) => !validIds.has(id)),
+    );
+
     setSaving(true);
     try {
       await saveClassSheet(
@@ -837,10 +987,44 @@ export function ClassInputView({
         },
         user,
       );
+
+      if (activePlan) {
+        const nextAssignments: Record<string, number> = {};
+        for (const [id, cls] of Object.entries(activePlan.assignments)) {
+          if (!removedIds.has(id) && cls >= 1 && cls <= activePlan.nextClassCount) {
+            nextAssignments[id] = cls;
+          }
+        }
+        for (const s of validStudents) {
+          const draftCls = planDraftAssignments[s.id] ?? 0;
+          if (draftCls >= 1 && draftCls <= activePlan.nextClassCount) {
+            nextAssignments[s.id] = draftCls;
+          } else {
+            delete nextAssignments[s.id];
+          }
+        }
+        await onSavePlanAssignments(activePlan, nextAssignments);
+      }
+
+      if (removedIds.size > 0) {
+        for (const p of plans) {
+          if (activePlan && p.planId === activePlan.planId) continue;
+          const hasRemoved = Object.keys(p.assignments).some((id) => removedIds.has(id));
+          if (hasRemoved) {
+            const pruned: Record<string, number> = {};
+            for (const [id, cls] of Object.entries(p.assignments)) {
+              if (!removedIds.has(id)) pruned[id] = cls;
+            }
+            await onSavePlanAssignments(p, pruned);
+          }
+        }
+      }
+
       setDraftStudents(validStudents);
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setIsDirty(false);
+      setIsPlanDirty(false);
       setHasRemoteUpdate(false);
       if (targetStatus === 'completed') {
         onNotify(`${selectedClass}반(${validStudents.length}명) 입력을 완료했습니다.`);
@@ -937,10 +1121,21 @@ export function ClassInputView({
   const femaleCount = draftStudents.filter((s) => s.gender === '여').length;
   const transferCount = draftStudents.filter(isTransferStudent).length;
 
+  const displayStudents = useMemo<StudentRecord[]>(() => {
+    if (!activePlan) return draftStudents;
+    return draftStudents.map((s) => {
+      const cls = planDraftAssignments[s.id] ?? 0;
+      return {
+        ...s,
+        assignedClass: cls >= 1 && cls <= effectiveNextClassCount ? cls : 0,
+      };
+    });
+  }, [activePlan, draftStudents, planDraftAssignments, effectiveNextClassCount]);
+
   const localAssignmentSummary = useMemo(() => {
-    const perClass = Array.from({ length: room.nextClassCount }, (_, idx) => {
+    const perClass = Array.from({ length: effectiveNextClassCount }, (_, idx) => {
       const classNum = idx + 1;
-      const members = draftStudents.filter((s) => s.assignedClass === classNum);
+      const members = displayStudents.filter((s) => s.assignedClass === classNum);
       return {
         classNum,
         label: getNewClassLabel(classNum),
@@ -949,31 +1144,31 @@ export function ClassInputView({
         female: members.filter((s) => s.gender === '여').length,
       };
     });
-    const unassignedCount = draftStudents.filter(
+    const unassignedCount = displayStudents.filter(
       (s) =>
         !s.assignedClass ||
         s.assignedClass < 1 ||
-        s.assignedClass > room.nextClassCount,
+        s.assignedClass > effectiveNextClassCount,
     ).length;
     return {
       perClass,
       unassignedCount,
-      assignedCount: draftStudents.length - unassignedCount,
+      assignedCount: displayStudents.length - unassignedCount,
     };
-  }, [draftStudents, room.nextClassCount]);
+  }, [displayStudents, effectiveNextClassCount]);
 
   const visibleDraftStudents = useMemo(() => {
-    if (!showAssignmentCol || assignmentFilterClass === 'all') return draftStudents;
+    if (!showAssignmentCol || assignmentFilterClass === 'all') return displayStudents;
     if (assignmentFilterClass === 'unassigned') {
-      return draftStudents.filter(
+      return displayStudents.filter(
         (s) =>
           !s.assignedClass ||
           s.assignedClass < 1 ||
-          s.assignedClass > room.nextClassCount,
+          s.assignedClass > effectiveNextClassCount,
       );
     }
-    return draftStudents.filter((s) => s.assignedClass === assignmentFilterClass);
-  }, [draftStudents, showAssignmentCol, assignmentFilterClass, room.nextClassCount]);
+    return displayStudents.filter((s) => s.assignedClass === assignmentFilterClass);
+  }, [displayStudents, showAssignmentCol, assignmentFilterClass, effectiveNextClassCount]);
 
   const cellInputClass =
     'w-full h-[var(--control-h)] px-[var(--cell-px)] rounded-lg bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] focus:bg-[var(--color-surface-subtle)] text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 transition-colors duration-150';
@@ -1010,7 +1205,7 @@ export function ClassInputView({
             >
               {activeSheet ? STATUS_LABEL[activeSheet.status] : '로딩중'}
             </span>
-            {isDirty && (
+            {effectiveIsDirty && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-[var(--color-warning)] font-semibold">
@@ -1055,6 +1250,19 @@ export function ClassInputView({
           </button>
         </div>
       </div>
+
+      {/* Multi-Plan Switcher (Shared roster, plan-specific 신배정반) */}
+      <AssignmentPlanBar
+        compact
+        plans={plans}
+        activePlanId={activePlanId}
+        defaultNextClassCount={room.nextClassCount}
+        defaultMaxStudentsPerClass={room.maxStudentsPerClass}
+        onSelectPlan={onSelectPlan}
+        onRequestCreate={onRequestCreatePlan}
+        onRequestEdit={onRequestEditPlan}
+        onRequestDelete={onRequestDeletePlan}
+      />
 
       {/* Class Tabs & Utility Tools */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[var(--color-surface)] p-2 rounded-xl border border-[var(--color-border)]">
@@ -1224,7 +1432,7 @@ export function ClassInputView({
                 localAssignmentSummary.unassignedCount > 0 &&
                 localAssignmentSummary.unassignedCount < draftStudents.length
                   ? `${selectedClass}반 미배정 ${localAssignmentSummary.unassignedCount}명 균등 가배정`
-                  : `${selectedClass}반 학생을 ${getNewClassRangeLabel(room.nextClassCount)}에 균등 가배정`
+                  : `${selectedClass}반 학생을 ${getNewClassRangeLabel(effectiveNextClassCount)}에 균등 가배정`
               }
               className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-[var(--color-primary-soft)] hover:bg-[#0062CC]/18 disabled:opacity-40 text-2xs font-semibold text-[var(--color-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
             >
@@ -1244,7 +1452,7 @@ export function ClassInputView({
           <div className="px-4 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] flex flex-wrap items-center justify-between gap-2 text-2xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-semibold text-[var(--color-text-secondary)] mr-0.5 whitespace-nowrap">
-                가배정 현황
+                {activePlan ? `${activePlan.label} 가배정` : '가배정 현황'}
               </span>
               <button
                 type="button"
@@ -1550,7 +1758,7 @@ export function ClassInputView({
                             aria-label={`${student.name || '학생'} 신배정반 선택`}
                             value={
                               student.assignedClass >= 1 &&
-                              student.assignedClass <= room.nextClassCount
+                              student.assignedClass <= effectiveNextClassCount
                                 ? student.assignedClass
                                 : 0
                             }
@@ -1559,13 +1767,13 @@ export function ClassInputView({
                             }
                             className={`w-full h-[var(--control-h)] pointer-coarse:h-9 px-1.5 rounded-md text-2xs font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40 ${
                               student.assignedClass >= 1 &&
-                              student.assignedClass <= room.nextClassCount
+                              student.assignedClass <= effectiveNextClassCount
                                 ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)] border border-[#0062CC]/25'
                                 : 'bg-[var(--color-surface-subtle)] text-[var(--color-text-secondary)] border border-transparent'
                             }`}
                           >
                             <option value={0}>미배정</option>
-                            {Array.from({ length: room.nextClassCount }, (_, i) => (
+                            {Array.from({ length: effectiveNextClassCount }, (_, i) => (
                               <option key={i + 1} value={i + 1}>
                                 {getNewClassLabel(i + 1)}
                               </option>
@@ -2356,6 +2564,7 @@ export function ClassInputView({
           setPendingClassSwitch(null);
           if (target !== null) {
             setIsDirty(false);
+            setIsPlanDirty(false);
             onSelectClass(target);
           }
         }}

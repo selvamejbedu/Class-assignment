@@ -15,10 +15,13 @@ import {
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  ASSIGNMENT_PLAN_SLOTS,
   DEFAULT_CONSIDERATION_TAGS,
   DEFAULT_SCHOOL_NAME,
   hasTransferNote,
   isTransferTag,
+  type AssignmentPlan,
+  type AssignmentPlanSlotId,
   type ClassSheet,
   type GradeRoom,
   type StudentRecord,
@@ -604,6 +607,163 @@ export function subscribeClassSheets(
   };
 }
 
+export function sanitizePlanAssignments(
+  raw: Record<string, number> | undefined | null,
+  maxClassCount = 12,
+  validStudentIds?: Set<string>,
+): Record<string, number> {
+  if (!raw || typeof raw !== 'object') return {};
+  const cleanMax = Math.min(12, Math.max(1, Math.floor(maxClassCount)));
+  const result: Record<string, number> = {};
+  let count = 0;
+  for (const [rawId, rawClass] of Object.entries(raw)) {
+    const id = clampString(rawId, 64);
+    if (!id) continue;
+    if (validStudentIds && !validStudentIds.has(id)) continue;
+    const num = Number(rawClass);
+    if (!Number.isFinite(num)) continue;
+    const cls = Math.floor(num);
+    if (cls >= 1 && cls <= cleanMax) {
+      result[id] = cls;
+      count++;
+      if (count >= 540) break;
+    }
+  }
+  return result;
+}
+
+export function subscribeAssignmentPlans(
+  roomId: string,
+  onData: (plans: AssignmentPlan[]) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  const planMap = new Map<AssignmentPlanSlotId, AssignmentPlan>();
+  const unsubs: Unsubscribe[] = [];
+
+  const emit = () => {
+    const ordered: AssignmentPlan[] = [];
+    for (const slotId of ASSIGNMENT_PLAN_SLOTS) {
+      const existing = planMap.get(slotId);
+      if (existing) {
+        ordered.push(existing);
+      }
+    }
+    onData(ordered);
+  };
+
+  for (const slotId of ASSIGNMENT_PLAN_SLOTS) {
+    const path = `rooms/${roomId}/plans/${slotId}`;
+    const unsub = onSnapshot(
+      doc(db, 'rooms', roomId, 'plans', slotId),
+      (snap) => {
+        if (snap.exists()) {
+          planMap.set(slotId, snap.data() as AssignmentPlan);
+        } else {
+          planMap.delete(slotId);
+        }
+        emit();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (e) {
+          if (onError && e instanceof Error) onError(e);
+        }
+      },
+    );
+    unsubs.push(unsub);
+  }
+
+  return () => {
+    unsubs.forEach((fn) => fn());
+  };
+}
+
+export interface SaveAssignmentPlanInput {
+  planId: AssignmentPlanSlotId;
+  label: string;
+  nextClassCount: number;
+  maxStudentsPerClass: number;
+  assignments: Record<string, number>;
+}
+
+export async function saveAssignmentPlan(
+  roomId: string,
+  input: SaveAssignmentPlanInput,
+  user: User,
+  options?: { isCreate?: boolean; validStudentIds?: Set<string> },
+): Promise<void> {
+  const slotIndex = ASSIGNMENT_PLAN_SLOTS.indexOf(input.planId);
+  const fallbackLabel = `비상 ${slotIndex >= 0 ? slotIndex + 1 : 1}안`;
+  const cleanLabel = clampString(input.label, 40) || fallbackLabel;
+  const nextClassCount = Math.min(12, Math.max(1, Math.floor(input.nextClassCount)));
+  const maxStudentsPerClass = Math.min(45, Math.max(1, Math.floor(input.maxStudentsPerClass)));
+  const cleanAssignments = sanitizePlanAssignments(
+    input.assignments,
+    nextClassCount,
+    options?.validStudentIds,
+  );
+  const displayName =
+    clampString(user.displayName || user.email?.split('@')[0] || '선생님', 60) || '선생님';
+
+  const planRef = doc(db, 'rooms', roomId, 'plans', input.planId);
+  const path = `rooms/${roomId}/plans/${input.planId}`;
+
+  let shouldCreate = options?.isCreate;
+  if (shouldCreate === undefined) {
+    try {
+      const snap = await getDoc(planRef);
+      shouldCreate = !snap.exists();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+      return;
+    }
+  }
+
+  try {
+    if (shouldCreate) {
+      await setDoc(planRef, {
+        planId: input.planId,
+        roomId,
+        label: cleanLabel,
+        nextClassCount,
+        maxStudentsPerClass,
+        assignments: cleanAssignments,
+        updatedBy: user.uid,
+        updatedByName: displayName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(planRef, {
+        label: cleanLabel,
+        nextClassCount,
+        maxStudentsPerClass,
+        assignments: cleanAssignments,
+        updatedBy: user.uid,
+        updatedByName: displayName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      shouldCreate ? OperationType.CREATE : OperationType.UPDATE,
+      path,
+    );
+  }
+}
+
+export async function deleteAssignmentPlan(
+  roomId: string,
+  planId: AssignmentPlanSlotId,
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'rooms', roomId, 'plans', planId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}/plans/${planId}`);
+  }
+}
+
 export async function updateRoomConfig(
   room: GradeRoom,
   updates: {
@@ -827,11 +987,14 @@ export async function deleteGradeRoom(roomId: string, user: User): Promise<void>
     throw new Error('방 개설자만 학년 방을 영구 삭제할 수 있습니다.');
   }
 
-  // Batch 1: Delete all class sheets (class_1..12) while parent room doc still exists for owner check
+  // Batch 1: Delete all class sheets (class_1..12) and emergency plans (plan_1..3) while parent room doc still exists
   const classCountToClear = Math.min(12, Math.max(12, Number(roomData.classCount) || 12));
   const classBatch = writeBatch(db);
   for (let c = 1; c <= classCountToClear; c++) {
     classBatch.delete(doc(db, 'rooms', roomId, 'classes', `class_${c}`));
+  }
+  for (const slotId of ASSIGNMENT_PLAN_SLOTS) {
+    classBatch.delete(doc(db, 'rooms', roomId, 'plans', slotId));
   }
 
   try {

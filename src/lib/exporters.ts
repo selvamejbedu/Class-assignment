@@ -50,6 +50,44 @@ export type ExportColumnAlignConfig = Partial<
   Record<CustomizableExportForm, Record<string, ColumnAlign>>
 >;
 
+export type ExportFormLabelConfig = Partial<Record<ExportFormType, string>>;
+
+export const DEFAULT_EXPORT_FORM_LABELS: Record<ExportFormType, string> = {
+  form2: '배정참고자료',
+  form3: '학급편성 집계표',
+  form4: '신학년도 편성 명단',
+  roster: '학생명부',
+  subForm2: '학급편성명단(남/여)',
+  subForm3: '학급편성 인원 현황',
+  subForm4: '반별 배정현황',
+};
+
+export function getResolvedFormLabel(
+  formType: ExportFormType,
+  customLabels?: ExportFormLabelConfig,
+): string {
+  const raw = customLabels?.[formType];
+  if (typeof raw === 'string') {
+    const clean = raw.replace(/\s+/g, ' ').trim().slice(0, 30);
+    if (clean.length > 0) return clean;
+  }
+  return DEFAULT_EXPORT_FORM_LABELS[formType];
+}
+
+export function resolveExportFormLabels(
+  customLabels?: ExportFormLabelConfig,
+): Record<ExportFormType, string> {
+  return {
+    form2: getResolvedFormLabel('form2', customLabels),
+    form3: getResolvedFormLabel('form3', customLabels),
+    form4: getResolvedFormLabel('form4', customLabels),
+    roster: getResolvedFormLabel('roster', customLabels),
+    subForm2: getResolvedFormLabel('subForm2', customLabels),
+    subForm3: getResolvedFormLabel('subForm3', customLabels),
+    subForm4: getResolvedFormLabel('subForm4', customLabels),
+  };
+}
+
 export interface ExportOptions {
   form4ClassFilter?: number; // 0 = 전체 반, 1..N = 특정 신배정반
   rosterClassFilter?: number; // 0 = 전체 반, 1..N = 특정 기존반
@@ -57,13 +95,16 @@ export interface ExportOptions {
   subForm2SearchQuery?: string;
   subForm2NoteMode?: SubForm2NoteMode;
   subFormExcludeTransferOut?: boolean;
+  subFormTransferInParens?: boolean;
   subForm4ShowGenderRows?: boolean; // true = 남/여/계, false = 계만
   subFormAuthorName?: string;
   subFormConfirmerName?: string;
   subFormConfirmedClass?: string;
   formOrder?: ExportFormType[];
+  customFormLabels?: ExportFormLabelConfig;
   customColumns?: ExportColumnConfig;
   customAlignments?: ExportColumnAlignConfig;
+  planLabel?: string;
 }
 
 export interface ExportColumnDef {
@@ -359,29 +400,23 @@ export function getDocumentHeaderMeta(
   const nextGradeLabel = getNextGradeLabel(room);
   const todayStr = formatDateKorean();
 
-  const formBadgeMap: Record<ExportFormType, string> = {
-    form2: '배정참고자료',
-    form3: '학급편성 집계표',
-    form4: '신학년도 편성 명단',
-    roster: '학생명부',
-    subForm2: '학급편성명단(남/여)',
-    subForm3: '학급편성 인원 현황',
-    subForm4: '반별 배정현황',
-  };
+  const resolvedLabel = getResolvedFormLabel(formType, options.customFormLabels);
+  const isCustomLabel = resolvedLabel !== DEFAULT_EXPORT_FORM_LABELS[formType];
 
   let title = '';
   let targetCountText = `편성 대상: ${analysis.totalActive}명 (남 ${analysis.totalMale} / 여 ${analysis.totalFemale})`;
 
   if (formType === 'form2') {
-    title = `${room.academicYear}학년도 ${getGradeLabel(room.grade)} 배정참고자료`;
+    title = `${room.academicYear}학년도 ${getGradeLabel(room.grade)} ${resolvedLabel}`;
   } else if (formType === 'form3') {
-    title = `${nextGradeLabel} 학급편성 집계표`;
+    title = `${nextGradeLabel} ${resolvedLabel}`;
   } else if (formType === 'form4') {
     const filter = options.form4ClassFilter ?? 0;
+    const titleSuffix = isCustomLabel ? resolvedLabel : '학급편성 명단';
     title =
       filter > 0
-        ? `${nextGradeLabel} ${getNewClassLabel(filter)} 학급편성 명단`
-        : `${nextGradeLabel} 학급편성 명단`;
+        ? `${nextGradeLabel} ${getNewClassLabel(filter)} ${titleSuffix}`
+        : `${nextGradeLabel} ${titleSuffix}`;
     if (filter > 0) {
       const nc = analysis.newClasses.find((c) => c.classNumber === filter);
       if (nc) {
@@ -392,8 +427,8 @@ export function getDocumentHeaderMeta(
     const filter = options.rosterClassFilter ?? 0;
     title =
       filter > 0
-        ? `${room.academicYear}학년도 ${getGradeLabel(room.grade)} ${filter}반 학생명부`
-        : `${room.academicYear}학년도 ${getGradeLabel(room.grade)} 학생명부`;
+        ? `${room.academicYear}학년도 ${getGradeLabel(room.grade)} ${filter}반 ${resolvedLabel}`
+        : `${room.academicYear}학년도 ${getGradeLabel(room.grade)} ${resolvedLabel}`;
     if (filter > 0) {
       const sheetStudents = sheets
         ? sheets.find((s) => s.classNumber === filter)?.students ?? []
@@ -405,10 +440,11 @@ export function getDocumentHeaderMeta(
   } else if (formType === 'subForm2') {
     const filter = options.subForm2ClassFilter ?? 1;
     const classLetter = NEW_CLASS_NAMES[filter - 1] ?? String(filter);
+    const baseTitle = isCustomLabel ? resolvedLabel : '학급편성 명단';
     title =
       filter > 0
-        ? `${nextYear}학년도 학급편성 명단(${classLetter})`
-        : `${nextYear}학년도 학급편성 명단`;
+        ? `${nextYear}학년도 ${baseTitle}(${classLetter})`
+        : `${nextYear}학년도 ${baseTitle}`;
     if (filter > 0) {
       const nc = analysis.newClasses.find((c) => c.classNumber === filter);
       if (nc) {
@@ -421,31 +457,37 @@ export function getDocumentHeaderMeta(
       }
     }
   } else if (formType === 'subForm3') {
-    title = '학급편성 인원 현황';
-    const excludedCount = options.subFormExcludeTransferOut ? analysis.transferredStudents.length : 0;
+    title = resolvedLabel;
+    const transferTotal = analysis.transferredStudents.length;
+    const transferMale = analysis.transferredStudents.filter((s) => s.gender === '남').length;
+    const transferFemale = analysis.transferredStudents.filter((s) => s.gender === '여').length;
+    const excludedCount = options.subFormExcludeTransferOut ? transferTotal : 0;
     const adjustedTotal = analysis.totalActive - excludedCount;
     const adjustedMale =
-      analysis.totalMale -
-      (options.subFormExcludeTransferOut
-        ? analysis.transferredStudents.filter((s) => s.gender === '남').length
-        : 0);
+      analysis.totalMale - (options.subFormExcludeTransferOut ? transferMale : 0);
     const adjustedFemale =
-      analysis.totalFemale -
-      (options.subFormExcludeTransferOut
-        ? analysis.transferredStudents.filter((s) => s.gender === '여').length
-        : 0);
-    targetCountText = `총 인원: ${adjustedTotal}명 (남 ${adjustedMale} / 여 ${adjustedFemale})`;
+      analysis.totalFemale - (options.subFormExcludeTransferOut ? transferFemale : 0);
+    const showParens = Boolean(options.subFormTransferInParens);
+    targetCountText = `총 인원: ${formatCountWithTransfer(adjustedTotal, transferTotal, showParens)}명 (남 ${formatCountWithTransfer(adjustedMale, transferMale, showParens)} / 여 ${formatCountWithTransfer(adjustedFemale, transferFemale, showParens)})`;
   } else {
-    title = `${room.academicYear}-${nextYear}학년도 반별 학생수 배정현황`;
-    const excludedCount = options.subFormExcludeTransferOut ? analysis.transferredStudents.length : 0;
+    title = isCustomLabel
+      ? `${room.academicYear}-${nextYear}학년도 ${resolvedLabel}`
+      : `${room.academicYear}-${nextYear}학년도 반별 학생수 배정현황`;
+    const transferTotal = analysis.transferredStudents.length;
+    const excludedCount = options.subFormExcludeTransferOut ? transferTotal : 0;
     const adjustedTotal = analysis.totalActive - excludedCount;
-    targetCountText = `총 인원: ${adjustedTotal}명 (${room.classCount}개반 → ${room.nextClassCount}개반)`;
+    const showParens = Boolean(options.subFormTransferInParens);
+    targetCountText = `총 인원: ${formatCountWithTransfer(adjustedTotal, transferTotal, showParens)}명 (${room.classCount}개반 → ${room.nextClassCount}개반)`;
   }
 
   const metaLine = `작성일: ${todayStr}  ·  학급당 최대정원: ${room.maxStudentsPerClass}명  ·  ${targetCountText}`;
+  const cleanPlanLabel = (options.planLabel ?? '').trim();
+  const formBadge = cleanPlanLabel
+    ? `${resolvedLabel} · ${cleanPlanLabel}`
+    : resolvedLabel;
 
   return {
-    formBadge: formBadgeMap[formType],
+    formBadge,
     title,
     metaLine,
     targetCountText,
@@ -572,6 +614,35 @@ export function buildSubForm2Pages(
   return pages;
 }
 
+export function formatCountWithTransfer(
+  count: number,
+  transferCount: number,
+  showParens: boolean,
+): string | number {
+  if (showParens && transferCount > 0) {
+    return `${count}(${transferCount})`;
+  }
+  return count;
+}
+
+export function getSubFormTransferFootnote(
+  transferCount: number,
+  showInParens: boolean,
+  excludeTransferOut: boolean,
+  alwaysShowDefault = false,
+): string {
+  if (transferCount <= 0) {
+    return alwaysShowDefault ? '* 나이스상의 학생수(전출예정수)' : '';
+  }
+  if (showInParens && !excludeTransferOut) {
+    return `* 나이스상의 학생수(전출예정수) · 괄호 안은 전출예정 ${transferCount}명`;
+  }
+  if (showInParens && excludeTransferOut) {
+    return `* 전출예정 ${transferCount}명 본수 제외 · 괄호 안은 전출예정수`;
+  }
+  return `* 나이스상의 학생수(전출예정 ${transferCount}명 ${excludeTransferOut ? '제외' : '포함'})`;
+}
+
 export interface SubForm3RowData {
   index: number;
   classLabel: string;
@@ -581,6 +652,12 @@ export interface SubForm3RowData {
   nextMale: number;
   nextFemale: number;
   nextTotal: number;
+  prevMaleTransfer: number;
+  prevFemaleTransfer: number;
+  prevTotalTransfer: number;
+  nextMaleTransfer: number;
+  nextFemaleTransfer: number;
+  nextTotalTransfer: number;
   isTotal?: boolean;
 }
 
@@ -637,22 +714,41 @@ export function buildSubForm3Rows(
     nextMale: 0,
     nextFemale: 0,
     nextTotal: 0,
+    prevMaleTransfer: 0,
+    prevFemaleTransfer: 0,
+    prevTotalTransfer: 0,
+    nextMaleTransfer: 0,
+    nextFemaleTransfer: 0,
+    nextTotalTransfer: 0,
     isTotal: true,
   };
 
   for (let i = 1; i <= rowCount; i++) {
     const letter = NEW_CLASS_NAMES[i - 1] ?? String(i);
+    const prevAll = analysis.allStudents.filter((s) => s.currentClass === i);
+    const prevTransfer = prevAll.filter(isTransferStudent);
+    const prevMaleTransfer = prevTransfer.filter((s) => s.gender === '남').length;
+    const prevFemaleTransfer = prevTransfer.filter((s) => s.gender === '여').length;
+    const prevTotalTransfer = prevTransfer.length;
+
     const prev = analysis.crossTab.find((r) => r.fromClass === i);
-    const prevMale = prev?.totalMale ?? 0;
-    const prevFemale = prev?.totalFemale ?? 0;
-    const prevTotal = prev?.totalActive ?? 0;
+    const prevMale =
+      (prev?.totalMale ?? 0) - (excludeTransferOut ? prevMaleTransfer : 0);
+    const prevFemale =
+      (prev?.totalFemale ?? 0) - (excludeTransferOut ? prevFemaleTransfer : 0);
+    const prevTotal =
+      (prev?.totalActive ?? 0) - (excludeTransferOut ? prevTotalTransfer : 0);
 
     const nc = analysis.newClasses.find((c) => c.classNumber === i);
-    const nextStudents = nc
-      ? excludeTransferOut
-        ? nc.students.filter((s) => !isTransferStudent(s))
-        : nc.students
-      : [];
+    const ncStudents = nc?.students ?? [];
+    const nextTransfer = ncStudents.filter(isTransferStudent);
+    const nextMaleTransfer = nextTransfer.filter((s) => s.gender === '남').length;
+    const nextFemaleTransfer = nextTransfer.filter((s) => s.gender === '여').length;
+    const nextTotalTransfer = nextTransfer.length;
+
+    const nextStudents = excludeTransferOut
+      ? ncStudents.filter((s) => !isTransferStudent(s))
+      : ncStudents;
     const nextMale = nextStudents.filter((s) => s.gender === '남').length;
     const nextFemale = nextStudents.filter((s) => s.gender === '여').length;
     const nextTotal = nextStudents.length;
@@ -666,6 +762,12 @@ export function buildSubForm3Rows(
       nextMale,
       nextFemale,
       nextTotal,
+      prevMaleTransfer,
+      prevFemaleTransfer,
+      prevTotalTransfer,
+      nextMaleTransfer,
+      nextFemaleTransfer,
+      nextTotalTransfer,
     });
 
     totals.prevMale += prevMale;
@@ -674,27 +776,37 @@ export function buildSubForm3Rows(
     totals.nextMale += nextMale;
     totals.nextFemale += nextFemale;
     totals.nextTotal += nextTotal;
+    totals.prevMaleTransfer += prevMaleTransfer;
+    totals.prevFemaleTransfer += prevFemaleTransfer;
+    totals.prevTotalTransfer += prevTotalTransfer;
+    totals.nextMaleTransfer += nextMaleTransfer;
+    totals.nextFemaleTransfer += nextFemaleTransfer;
+    totals.nextTotalTransfer += nextTotalTransfer;
   }
 
   return { rows, totalRow: totals };
 }
 
-export function getSubForm3CellValue(colId: string, row: SubForm3RowData): string | number {
+export function getSubForm3CellValue(
+  colId: string,
+  row: SubForm3RowData,
+  showTransferInParens = false,
+): string | number {
   switch (colId) {
     case 'classLabel':
       return row.classLabel;
     case 'prevMale':
-      return row.prevMale;
+      return formatCountWithTransfer(row.prevMale, row.prevMaleTransfer, showTransferInParens);
     case 'prevFemale':
-      return row.prevFemale;
+      return formatCountWithTransfer(row.prevFemale, row.prevFemaleTransfer, showTransferInParens);
     case 'prevTotal':
-      return row.prevTotal;
+      return formatCountWithTransfer(row.prevTotal, row.prevTotalTransfer, showTransferInParens);
     case 'nextMale':
-      return row.nextMale;
+      return formatCountWithTransfer(row.nextMale, row.nextMaleTransfer, showTransferInParens);
     case 'nextFemale':
-      return row.nextFemale;
+      return formatCountWithTransfer(row.nextFemale, row.nextFemaleTransfer, showTransferInParens);
     case 'nextTotal':
-      return row.nextTotal;
+      return formatCountWithTransfer(row.nextTotal, row.nextTotalTransfer, showTransferInParens);
     default:
       return 0;
   }
@@ -703,7 +815,9 @@ export function getSubForm3CellValue(colId: string, row: SubForm3RowData): strin
 export interface SubForm4SubRowData {
   genderLabel: '남' | '여' | '계';
   countsByNextClass: Record<number, number>;
+  transferCountsByNextClass: Record<number, number>;
   rowTotal: number;
+  rowTransferTotal: number;
 }
 
 export interface SubForm4BlockData {
@@ -724,34 +838,59 @@ export function buildSubForm4Blocks(
   const grandMale: Record<number, number> = {};
   const grandFemale: Record<number, number> = {};
   const grandTotal: Record<number, number> = {};
+  const grandMaleTransfer: Record<number, number> = {};
+  const grandFemaleTransfer: Record<number, number> = {};
+  const grandTotalTransfer: Record<number, number> = {};
   for (let nc = 1; nc <= room.nextClassCount; nc++) {
     grandMale[nc] = 0;
     grandFemale[nc] = 0;
     grandTotal[nc] = 0;
+    grandMaleTransfer[nc] = 0;
+    grandFemaleTransfer[nc] = 0;
+    grandTotalTransfer[nc] = 0;
   }
 
   for (let cls = 1; cls <= room.classCount; cls++) {
     const maleCounts: Record<number, number> = {};
     const femaleCounts: Record<number, number> = {};
     const totalCounts: Record<number, number> = {};
+    const maleTransferCounts: Record<number, number> = {};
+    const femaleTransferCounts: Record<number, number> = {};
+    const totalTransferCounts: Record<number, number> = {};
     for (let nc = 1; nc <= room.nextClassCount; nc++) {
       maleCounts[nc] = 0;
       femaleCounts[nc] = 0;
       totalCounts[nc] = 0;
+      maleTransferCounts[nc] = 0;
+      femaleTransferCounts[nc] = 0;
+      totalTransferCounts[nc] = 0;
     }
 
     for (const s of analysis.allStudents) {
       if (s.currentClass !== cls) continue;
-      if (excludeTransfer && isTransferStudent(s)) continue;
       if (s.assignedClass >= 1 && s.assignedClass <= room.nextClassCount) {
-        totalCounts[s.assignedClass]++;
-        grandTotal[s.assignedClass]++;
-        if (s.gender === '남') {
-          maleCounts[s.assignedClass]++;
-          grandMale[s.assignedClass]++;
-        } else {
-          femaleCounts[s.assignedClass]++;
-          grandFemale[s.assignedClass]++;
+        const isTransfer = isTransferStudent(s);
+        if (isTransfer) {
+          totalTransferCounts[s.assignedClass]++;
+          grandTotalTransfer[s.assignedClass]++;
+          if (s.gender === '남') {
+            maleTransferCounts[s.assignedClass]++;
+            grandMaleTransfer[s.assignedClass]++;
+          } else {
+            femaleTransferCounts[s.assignedClass]++;
+            grandFemaleTransfer[s.assignedClass]++;
+          }
+        }
+        if (!(excludeTransfer && isTransfer)) {
+          totalCounts[s.assignedClass]++;
+          grandTotal[s.assignedClass]++;
+          if (s.gender === '남') {
+            maleCounts[s.assignedClass]++;
+            grandMale[s.assignedClass]++;
+          } else {
+            femaleCounts[s.assignedClass]++;
+            grandFemale[s.assignedClass]++;
+          }
         }
       }
     }
@@ -761,11 +900,37 @@ export function buildSubForm4Blocks(
 
     const subRows: SubForm4SubRowData[] = showGenderRows
       ? [
-          { genderLabel: '남', countsByNextClass: maleCounts, rowTotal: sumMap(maleCounts) },
-          { genderLabel: '여', countsByNextClass: femaleCounts, rowTotal: sumMap(femaleCounts) },
-          { genderLabel: '계', countsByNextClass: totalCounts, rowTotal: sumMap(totalCounts) },
+          {
+            genderLabel: '남',
+            countsByNextClass: maleCounts,
+            transferCountsByNextClass: maleTransferCounts,
+            rowTotal: sumMap(maleCounts),
+            rowTransferTotal: sumMap(maleTransferCounts),
+          },
+          {
+            genderLabel: '여',
+            countsByNextClass: femaleCounts,
+            transferCountsByNextClass: femaleTransferCounts,
+            rowTotal: sumMap(femaleCounts),
+            rowTransferTotal: sumMap(femaleTransferCounts),
+          },
+          {
+            genderLabel: '계',
+            countsByNextClass: totalCounts,
+            transferCountsByNextClass: totalTransferCounts,
+            rowTotal: sumMap(totalCounts),
+            rowTransferTotal: sumMap(totalTransferCounts),
+          },
         ]
-      : [{ genderLabel: '계', countsByNextClass: totalCounts, rowTotal: sumMap(totalCounts) }];
+      : [
+          {
+            genderLabel: '계',
+            countsByNextClass: totalCounts,
+            transferCountsByNextClass: totalTransferCounts,
+            rowTotal: sumMap(totalCounts),
+            rowTransferTotal: sumMap(totalTransferCounts),
+          },
+        ];
 
     blocks.push({
       blockLabel: String(cls),
@@ -782,11 +947,37 @@ export function buildSubForm4Blocks(
     isTotal: true,
     subRows: showGenderRows
       ? [
-          { genderLabel: '남', countsByNextClass: grandMale, rowTotal: sumGrand(grandMale) },
-          { genderLabel: '여', countsByNextClass: grandFemale, rowTotal: sumGrand(grandFemale) },
-          { genderLabel: '계', countsByNextClass: grandTotal, rowTotal: sumGrand(grandTotal) },
+          {
+            genderLabel: '남',
+            countsByNextClass: grandMale,
+            transferCountsByNextClass: grandMaleTransfer,
+            rowTotal: sumGrand(grandMale),
+            rowTransferTotal: sumGrand(grandMaleTransfer),
+          },
+          {
+            genderLabel: '여',
+            countsByNextClass: grandFemale,
+            transferCountsByNextClass: grandFemaleTransfer,
+            rowTotal: sumGrand(grandFemale),
+            rowTransferTotal: sumGrand(grandFemaleTransfer),
+          },
+          {
+            genderLabel: '계',
+            countsByNextClass: grandTotal,
+            transferCountsByNextClass: grandTotalTransfer,
+            rowTotal: sumGrand(grandTotal),
+            rowTransferTotal: sumGrand(grandTotalTransfer),
+          },
         ]
-      : [{ genderLabel: '계', countsByNextClass: grandTotal, rowTotal: sumGrand(grandTotal) }],
+      : [
+          {
+            genderLabel: '계',
+            countsByNextClass: grandTotal,
+            transferCountsByNextClass: grandTotalTransfer,
+            rowTotal: sumGrand(grandTotal),
+            rowTransferTotal: sumGrand(grandTotalTransfer),
+          },
+        ],
   });
 
   return blocks;
@@ -796,13 +987,24 @@ export function getSubForm4CellValue(
   colId: string,
   block: SubForm4BlockData,
   subRow: SubForm4SubRowData,
+  showTransferInParens = false,
 ): string | number {
   if (colId === 'fromClass') return block.blockLabel;
   if (colId === 'genderRow') return subRow.genderLabel;
-  if (colId === 'rowTotal') return subRow.rowTotal;
+  if (colId === 'rowTotal') {
+    return formatCountWithTransfer(
+      subRow.rowTotal,
+      subRow.rowTransferTotal,
+      showTransferInParens,
+    );
+  }
   if (colId.startsWith('next_')) {
     const nc = Number(colId.slice(5));
-    return subRow.countsByNextClass[nc] ?? 0;
+    return formatCountWithTransfer(
+      subRow.countsByNextClass[nc] ?? 0,
+      subRow.transferCountsByNextClass[nc] ?? 0,
+      showTransferInParens,
+    );
   }
   return '';
 }
@@ -1088,19 +1290,47 @@ function estimateRowHeight(values: (string | number)[], colWidths: number[], bas
   return Math.max(baseHeight, Math.min(84, maxLines * 15 + 6));
 }
 
+function buildUniqueExcelSheetName(
+  wb: ExcelJS.Workbook,
+  rawName: string,
+  fallback: string,
+): string {
+  const cleaned = rawName
+    .replace(/[\\/*?:[\]]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = (cleaned || fallback).slice(0, 31);
+  const existing = new Set(wb.worksheets.map((ws) => ws.name));
+  if (!existing.has(base)) return base;
+  for (let i = 2; i <= 20; i++) {
+    const suffix = `_${i}`;
+    const candidate = `${base.slice(0, 31 - suffix.length)}${suffix}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return base;
+}
+
+function sanitizeExportFileSegment(rawName: string, fallback: string): string {
+  const cleaned = rawName
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '')
+    .trim();
+  return cleaned || fallback;
+}
+
 function buildForm2Sheet(
   wb: ExcelJS.Workbook,
   room: GradeRoom,
   analysis: GradeAnalysis,
-  customColumns?: ExportColumnConfig,
-  customAlignments?: ExportColumnAlignConfig,
+  options: ExportOptions = {},
 ) {
-  const ws = wb.addWorksheet('배정참고자료');
-  const cols = getResolvedColumns('form2', customColumns, customAlignments);
+  const sheetLabel = getResolvedFormLabel('form2', options.customFormLabels);
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetLabel, '배정참고자료'));
+  const cols = getResolvedColumns('form2', options.customColumns, options.customAlignments);
   const colWidths = cols.map((c) => c.xlWidth);
   ws.columns = colWidths.map((width) => ({ width }));
 
-  const meta = getDocumentHeaderMeta('form2', room, analysis);
+  const meta = getDocumentHeaderMeta('form2', room, analysis, options);
   let rowIdx = addExcelDocumentHeader(
     ws,
     cols.length,
@@ -1165,8 +1395,16 @@ function buildForm2Sheet(
   configureWorksheetPrint(ws, 'landscape', `${headerRowNum}:${headerRowNum}`);
 }
 
-function buildForm3Sheet(wb: ExcelJS.Workbook, room: GradeRoom, analysis: GradeAnalysis) {
-  const ws = wb.addWorksheet('학급편성_집계표');
+function buildForm3Sheet(
+  wb: ExcelJS.Workbook,
+  room: GradeRoom,
+  analysis: GradeAnalysis,
+  options: ExportOptions = {},
+) {
+  const rawLabel = getResolvedFormLabel('form3', options.customFormLabels);
+  const sheetTitle =
+    rawLabel === DEFAULT_EXPORT_FORM_LABELS.form3 ? '학급편성_집계표' : rawLabel;
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetTitle, '학급편성_집계표'));
   const nextCount = room.nextClassCount;
   const colWidths: number[] = [9, 11];
   for (let i = 0; i < nextCount; i++) {
@@ -1183,7 +1421,7 @@ function buildForm3Sheet(wb: ExcelJS.Workbook, room: GradeRoom, analysis: GradeA
   }
   ws.columns = colWidths.map((width) => ({ width }));
 
-  const meta = getDocumentHeaderMeta('form3', room, analysis);
+  const meta = getDocumentHeaderMeta('form3', room, analysis, options);
   let rowIdx = addExcelDocumentHeader(
     ws,
     totalCols,
@@ -1432,20 +1670,26 @@ function buildForm4Sheet(
   wb: ExcelJS.Workbook,
   room: GradeRoom,
   analysis: GradeAnalysis,
-  classFilter = 0,
-  customColumns?: ExportColumnConfig,
-  customAlignments?: ExportColumnAlignConfig,
+  options: ExportOptions = {},
 ) {
+  const classFilter = options.form4ClassFilter ?? 0;
+  const rawLabel = getResolvedFormLabel('form4', options.customFormLabels);
+  const baseSheetLabel =
+    rawLabel === DEFAULT_EXPORT_FORM_LABELS.form4
+      ? classFilter > 0
+        ? '신학년도편성명단'
+        : '신학년도_편성명단'
+      : rawLabel;
   const sheetName =
-    classFilter > 0 ? `신학년도편성명단_${getNewClassLabel(classFilter)}` : '신학년도_편성명단';
-  const ws = wb.addWorksheet(sheetName);
+    classFilter > 0 ? `${baseSheetLabel}_${getNewClassLabel(classFilter)}` : baseSheetLabel;
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetName, '신학년도_편성명단'));
 
-  const cols = getResolvedColumns('form4', customColumns, customAlignments);
+  const cols = getResolvedColumns('form4', options.customColumns, options.customAlignments);
   const colWidths = cols.map((c) => c.xlWidth);
   const totalCols = cols.length;
   ws.columns = colWidths.map((width) => ({ width }));
 
-  const meta = getDocumentHeaderMeta('form4', room, analysis, { form4ClassFilter: classFilter });
+  const meta = getDocumentHeaderMeta('form4', room, analysis, { ...options, form4ClassFilter: classFilter });
   let rowIdx = addExcelDocumentHeader(
     ws,
     totalCols,
@@ -1556,21 +1800,21 @@ function buildRosterSheet(
   room: GradeRoom,
   sheets: ClassSheet[],
   analysis: GradeAnalysis,
-  classFilter = 0,
+  options: ExportOptions = {},
   sheetTitleOverride?: string,
-  customColumns?: ExportColumnConfig,
-  customAlignments?: ExportColumnAlignConfig,
 ) {
+  const classFilter = options.rosterClassFilter ?? 0;
+  const rawLabel = getResolvedFormLabel('roster', options.customFormLabels);
   const sheetName =
-    sheetTitleOverride ?? (classFilter > 0 ? `학생명부_${classFilter}반` : '학생명부');
-  const ws = wb.addWorksheet(sheetName);
+    sheetTitleOverride ?? (classFilter > 0 ? `${rawLabel}_${classFilter}반` : rawLabel);
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetName, '학생명부'));
 
-  const cols = getResolvedColumns('roster', customColumns, customAlignments);
+  const cols = getResolvedColumns('roster', options.customColumns, options.customAlignments);
   const colWidths = cols.map((c) => c.xlWidth);
   const totalCols = cols.length;
   ws.columns = colWidths.map((width) => ({ width }));
 
-  const meta = getDocumentHeaderMeta('roster', room, analysis, { rosterClassFilter: classFilter }, sheets);
+  const meta = getDocumentHeaderMeta('roster', room, analysis, { ...options, rosterClassFilter: classFilter }, sheets);
   let rowIdx = addExcelDocumentHeader(
     ws,
     totalCols,
@@ -1638,7 +1882,7 @@ function buildRosterSheet(
   configureWorksheetPrint(ws, 'landscape', `${headerRowNum}:${headerRowNum}`);
 }
 
-function buildConfigSheet(wb: ExcelJS.Workbook, room: GradeRoom) {
+function buildConfigSheet(wb: ExcelJS.Workbook, room: GradeRoom, planLabel?: string) {
   const ws = wb.addWorksheet('환경설정');
   ws.columns = [{ width: 22 }, { width: 34 }];
 
@@ -1684,17 +1928,20 @@ function buildConfigSheet(wb: ExcelJS.Workbook, room: GradeRoom) {
     rowIdx++;
   };
 
-  writeKVSection(
-    ['항목', '설정값'],
-    [
-      ['학교명', room.schoolName],
-      ['학년도', `${room.academicYear}학년도`],
-      ['학년', getGradeLabel(room.grade)],
-      ['학급당 최대정원', `${room.maxStudentsPerClass}명`],
-      ['기존 학급 수', `${room.classCount}개 반`],
-      ['신학년도 학급 수', `${room.nextClassCount}개 반`],
-    ],
-  );
+  const cleanPlan = (planLabel ?? '').trim();
+  const basePairs: [string, string | number][] = [
+    ['학교명', room.schoolName],
+    ['학년도', `${room.academicYear}학년도`],
+    ['학년', getGradeLabel(room.grade)],
+    ['학급당 최대정원', `${room.maxStudentsPerClass}명`],
+    ['기존 학급 수', `${room.classCount}개 반`],
+    ['신학년도 학급 수', `${room.nextClassCount}개 반`],
+  ];
+  if (cleanPlan) {
+    basePairs.push(['적용 편성안', cleanPlan]);
+  }
+
+  writeKVSection(['항목', '설정값'], basePairs);
 
   writeKVSection(
     ['기존반', '담임교사 성명'],
@@ -1751,11 +1998,18 @@ function buildSubForm2Sheet(
   options: ExportOptions = {},
 ) {
   const filter = options.subForm2ClassFilter ?? 1;
+  const rawLabel = getResolvedFormLabel('subForm2', options.customFormLabels);
+  const baseLabel =
+    rawLabel === DEFAULT_EXPORT_FORM_LABELS.subForm2
+      ? filter > 0
+        ? '학급편성명단'
+        : '학급편성명단(남·여)'
+      : rawLabel;
   const sheetName =
     filter > 0
-      ? `학급편성명단_${getNewClassLabel(filter)}`
-      : '학급편성명단(남·여)';
-  const ws = wb.addWorksheet(sheetName);
+      ? `${baseLabel}_${getNewClassLabel(filter)}`
+      : baseLabel;
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetName, '학급편성명단'));
 
   const halfCols = getResolvedColumns('subForm2', options.customColumns, options.customAlignments, room);
   const k = halfCols.length;
@@ -1930,7 +2184,10 @@ function buildSubForm3Sheet(
   analysis: GradeAnalysis,
   options: ExportOptions = {},
 ) {
-  const ws = wb.addWorksheet('학급편성_인원현황');
+  const rawLabel = getResolvedFormLabel('subForm3', options.customFormLabels);
+  const sheetTitle =
+    rawLabel === DEFAULT_EXPORT_FORM_LABELS.subForm3 ? '학급편성_인원현황' : rawLabel;
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetTitle, '학급편성_인원현황'));
   const cols = getResolvedColumns('subForm3', options.customColumns, options.customAlignments, room);
   const colWidths = cols.map((c) => c.xlWidth);
   const totalCols = cols.length;
@@ -2007,12 +2264,14 @@ function buildSubForm3Sheet(
     Boolean(options.subFormExcludeTransferOut),
   );
 
+  const showTransferInParens = Boolean(options.subFormTransferInParens);
+
   rows.forEach((rData) => {
     const r = ws.getRow(rowIdx);
     r.height = 22;
     cols.forEach((col, i) => {
       const cell = r.getCell(i + 1);
-      cell.value = getSubForm3CellValue(col.id, rData);
+      cell.value = getSubForm3CellValue(col.id, rData, showTransferInParens);
       cell.font = xlFont(9, Boolean(col.bold), XL_COLORS.ink);
       if (col.id === 'prevTotal' || col.id === 'nextTotal') {
         cell.fill = xlFill(XL_COLORS.subHeaderFill);
@@ -2028,7 +2287,7 @@ function buildSubForm3Sheet(
   tRow.height = 23;
   cols.forEach((col, i) => {
     const cell = tRow.getCell(i + 1);
-    cell.value = getSubForm3CellValue(col.id, totalRow);
+    cell.value = getSubForm3CellValue(col.id, totalRow, showTransferInParens);
     cell.font = xlFont(9.5, true, XL_COLORS.ink);
     cell.fill = xlFill(XL_COLORS.headerFill);
     cell.alignment = { vertical: 'middle', horizontal: col.align };
@@ -2042,11 +2301,12 @@ function buildSubForm3Sheet(
   ws.getRow(rowIdx).height = 20;
   ws.mergeCells(rowIdx, 1, rowIdx, footnoteSpan);
   const footCell = ws.getCell(rowIdx, 1);
-  const transferCount = analysis.transferredStudents.length;
-  footCell.value =
-    transferCount > 0
-      ? `* 나이스상의 학생수(전출예정 ${transferCount}명 ${options.subFormExcludeTransferOut ? '제외' : '포함'})`
-      : '* 나이스상의 학생수(전출예정수)';
+  footCell.value = getSubFormTransferFootnote(
+    analysis.transferredStudents.length,
+    showTransferInParens,
+    Boolean(options.subFormExcludeTransferOut),
+    true,
+  );
   footCell.font = xlFont(8.5, false, XL_COLORS.muted);
   footCell.alignment = { vertical: 'middle', horizontal: 'right' };
 
@@ -2059,7 +2319,10 @@ function buildSubForm4Sheet(
   analysis: GradeAnalysis,
   options: ExportOptions = {},
 ) {
-  const ws = wb.addWorksheet('반별_배정현황');
+  const rawLabel = getResolvedFormLabel('subForm4', options.customFormLabels);
+  const sheetTitle =
+    rawLabel === DEFAULT_EXPORT_FORM_LABELS.subForm4 ? '반별_배정현황' : rawLabel;
+  const ws = wb.addWorksheet(buildUniqueExcelSheetName(wb, sheetTitle, '반별_배정현황'));
   const cols = getResolvedColumns('subForm4', options.customColumns, options.customAlignments, room);
   const colWidths = cols.map((c) => c.xlWidth);
   const totalCols = cols.length;
@@ -2098,6 +2361,7 @@ function buildSubForm4Sheet(
   });
   rowIdx++;
 
+  const showTransferInParens = Boolean(options.subFormTransferInParens);
   const blocks = buildSubForm4Blocks(room, analysis, options);
   const fromClassColIdx = cols.findIndex((c) => c.id === 'fromClass');
   let totalBlockStartRow: number | undefined;
@@ -2114,7 +2378,7 @@ function buildSubForm4Sheet(
       const isSumLine = subRow.genderLabel === '계';
       cols.forEach((col, cIdx) => {
         const cell = r.getCell(cIdx + 1);
-        cell.value = getSubForm4CellValue(col.id, block, subRow);
+        cell.value = getSubForm4CellValue(col.id, block, subRow, showTransferInParens);
         const isBold = Boolean(col.bold) || block.isTotal || isSumLine;
         cell.font = xlFont(9, isBold, XL_COLORS.ink);
         if (block.isTotal) {
@@ -2162,7 +2426,33 @@ function buildSubForm4Sheet(
     });
   }
 
+  const footnoteText = getSubFormTransferFootnote(
+    analysis.transferredStudents.length,
+    showTransferInParens,
+    Boolean(options.subFormExcludeTransferOut),
+    false,
+  );
+  if (footnoteText) {
+    const footnoteSpan = Math.max(totalCols, 4);
+    ws.getRow(rowIdx).height = 20;
+    ws.mergeCells(rowIdx, 1, rowIdx, footnoteSpan);
+    const footCell = ws.getCell(rowIdx, 1);
+    footCell.value = footnoteText;
+    footCell.font = xlFont(8.5, false, XL_COLORS.muted);
+    footCell.alignment = { vertical: 'middle', horizontal: 'right' };
+  }
+
   configureWorksheetPrint(ws, 'portrait');
+}
+
+function formatPlanFileTag(planLabel?: string): string {
+  const trimmed = (planLabel ?? '').trim();
+  if (!trimmed) return '';
+  const safe = trimmed
+    .replace(/[\\/:*?"<>|\s]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return safe ? `_${safe}` : '';
 }
 
 export async function buildExcelWorkbookBuffer(
@@ -2176,11 +2466,12 @@ export async function buildExcelWorkbookBuffer(
   wb.creator = room.schoolName;
   wb.created = new Date();
 
-  const basePrefix = `${room.schoolName}_${room.academicYear}학년도_${getGradeLabel(room.grade)}`;
+  const planTag = formatPlanFileTag(options.planLabel);
+  const basePrefix = `${room.schoolName}_${room.academicYear}학년도_${getGradeLabel(room.grade)}${planTag}`;
   let fileName = '';
 
   if (target === 'all') {
-    buildConfigSheet(wb, room);
+    buildConfigSheet(wb, room, options.planLabel);
     const defaultOrder: ExportFormType[] = [
       'form2',
       'form3',
@@ -2204,22 +2495,13 @@ export async function buildExcelWorkbookBuffer(
 
     for (const id of resolvedOrder) {
       if (id === 'form2') {
-        buildForm2Sheet(wb, room, analysis, options.customColumns, options.customAlignments);
+        buildForm2Sheet(wb, room, analysis, options);
       } else if (id === 'form3') {
-        buildForm3Sheet(wb, room, analysis);
+        buildForm3Sheet(wb, room, analysis, options);
       } else if (id === 'form4') {
-        buildForm4Sheet(wb, room, analysis, 0, options.customColumns, options.customAlignments);
+        buildForm4Sheet(wb, room, analysis, { ...options, form4ClassFilter: 0 });
       } else if (id === 'roster') {
-        buildRosterSheet(
-          wb,
-          room,
-          sheets,
-          analysis,
-          0,
-          '학생명부',
-          options.customColumns,
-          options.customAlignments,
-        );
+        buildRosterSheet(wb, room, sheets, analysis, { ...options, rosterClassFilter: 0 });
       } else if (id === 'subForm2') {
         buildSubForm2Sheet(wb, room, analysis, { ...options, subForm2ClassFilter: 0 });
       } else if (id === 'subForm3') {
@@ -2230,41 +2512,61 @@ export async function buildExcelWorkbookBuffer(
     }
     fileName = `${basePrefix}_학급편성_전체통합.xlsx`;
   } else if (target === 'form2') {
-    buildForm2Sheet(wb, room, analysis, options.customColumns, options.customAlignments);
-    fileName = `${basePrefix}_배정참고자료.xlsx`;
+    buildForm2Sheet(wb, room, analysis, options);
+    const labelSeg = sanitizeExportFileSegment(
+      getResolvedFormLabel('form2', options.customFormLabels),
+      '배정참고자료',
+    );
+    fileName = `${basePrefix}_${labelSeg}.xlsx`;
   } else if (target === 'form3') {
-    buildForm3Sheet(wb, room, analysis);
-    fileName = `${basePrefix}_학급편성집계표.xlsx`;
+    buildForm3Sheet(wb, room, analysis, options);
+    const labelSeg = sanitizeExportFileSegment(
+      getResolvedFormLabel('form3', options.customFormLabels),
+      '학급편성집계표',
+    );
+    fileName = `${basePrefix}_${labelSeg}.xlsx`;
   } else if (target === 'form4') {
     const filter = options.form4ClassFilter ?? 0;
-    buildForm4Sheet(wb, room, analysis, filter, options.customColumns, options.customAlignments);
+    buildForm4Sheet(wb, room, analysis, options);
+    const labelSeg = sanitizeExportFileSegment(
+      getResolvedFormLabel('form4', options.customFormLabels),
+      '신학년도편성명단',
+    );
     const suffix = filter > 0 ? `_${getNewClassLabel(filter)}` : '';
-    fileName = `${basePrefix}_신학년도편성명단${suffix}.xlsx`;
+    fileName = `${basePrefix}_${labelSeg}${suffix}.xlsx`;
   } else if (target === 'roster') {
     const filter = options.rosterClassFilter ?? 0;
-    buildRosterSheet(
-      wb,
-      room,
-      sheets,
-      analysis,
-      filter,
-      undefined,
-      options.customColumns,
-      options.customAlignments,
+    buildRosterSheet(wb, room, sheets, analysis, options);
+    const labelSeg = sanitizeExportFileSegment(
+      getResolvedFormLabel('roster', options.customFormLabels),
+      '학생명부',
     );
     const suffix = filter > 0 ? `_기존${filter}반` : '';
-    fileName = `${basePrefix}_학생명부${suffix}.xlsx`;
+    fileName = `${basePrefix}_${labelSeg}${suffix}.xlsx`;
   } else if (target === 'subForm2') {
     const filter = options.subForm2ClassFilter ?? 1;
     buildSubForm2Sheet(wb, room, analysis, options);
+    const rawLabel = getResolvedFormLabel('subForm2', options.customFormLabels);
+    const labelSeg = sanitizeExportFileSegment(
+      rawLabel === DEFAULT_EXPORT_FORM_LABELS.subForm2 ? '학급편성명단' : rawLabel,
+      '학급편성명단',
+    );
     const suffix = filter > 0 ? `_${getNewClassLabel(filter)}` : '';
-    fileName = `${basePrefix}_학급편성명단${suffix}.xlsx`;
+    fileName = `${basePrefix}_${labelSeg}${suffix}.xlsx`;
   } else if (target === 'subForm3') {
     buildSubForm3Sheet(wb, room, analysis, options);
-    fileName = `${basePrefix}_학급편성인원현황.xlsx`;
+    const labelSeg = sanitizeExportFileSegment(
+      getResolvedFormLabel('subForm3', options.customFormLabels),
+      '학급편성인원현황',
+    );
+    fileName = `${basePrefix}_${labelSeg}.xlsx`;
   } else {
     buildSubForm4Sheet(wb, room, analysis, options);
-    fileName = `${basePrefix}_반별배정현황.xlsx`;
+    const labelSeg = sanitizeExportFileSegment(
+      getResolvedFormLabel('subForm4', options.customFormLabels),
+      '반별배정현황',
+    );
+    fileName = `${basePrefix}_${labelSeg}.xlsx`;
   }
 
   const buffer = (await wb.xlsx.writeBuffer()) as ArrayBuffer;
@@ -3540,6 +3842,8 @@ function buildDocxSubForm3Body(
     headerRows.push(new TableRow({ tableHeader: true, cantSplit: true, children: h2Cells }));
   }
 
+  const showTransferInParens = Boolean(options.subFormTransferInParens);
+
   const { rows, totalRow } = buildSubForm3Rows(
     room,
     analysis,
@@ -3551,7 +3855,7 @@ function buildDocxSubForm3Body(
       new TableRow({
         cantSplit: true,
         children: cols.map((col, i) =>
-          makeDocxCell(getSubForm3CellValue(col.id, rData), {
+          makeDocxCell(getSubForm3CellValue(col.id, rData, showTransferInParens), {
             width: colWidths[i],
             bold: Boolean(col.bold),
             size: 17,
@@ -3569,7 +3873,7 @@ function buildDocxSubForm3Body(
   const totalTableRow = new TableRow({
     cantSplit: true,
     children: cols.map((col, i) =>
-      makeDocxCell(getSubForm3CellValue(col.id, totalRow), {
+      makeDocxCell(getSubForm3CellValue(col.id, totalRow, showTransferInParens), {
         width: colWidths[i],
         bold: true,
         size: 17,
@@ -3581,11 +3885,12 @@ function buildDocxSubForm3Body(
     ),
   });
 
-  const transferCount = analysis.transferredStudents.length;
-  const footnoteText =
-    transferCount > 0
-      ? `* 나이스상의 학생수(전출예정 ${transferCount}명 ${options.subFormExcludeTransferOut ? '제외' : '포함'})`
-      : '* 나이스상의 학생수(전출예정수)';
+  const footnoteText = getSubFormTransferFootnote(
+    analysis.transferredStudents.length,
+    showTransferInParens,
+    Boolean(options.subFormExcludeTransferOut),
+    true,
+  );
 
   return [
     buildDocxSubMetaTable([
@@ -3651,6 +3956,7 @@ function buildDocxSubForm4Body(
   const DOCX_BLOCK_TOP_BORDER = {
     top: { style: BorderStyle.SINGLE, size: 6, color: DOCX_COLORS.borderOuter },
   };
+  const showTransferInParens = Boolean(options.subFormTransferInParens);
   const blocks = buildSubForm4Blocks(room, analysis, options);
   blocks.forEach((block, blockIdx) => {
     const isBlockSeparator = blockIdx > 0 && !block.isTotal;
@@ -3681,7 +3987,7 @@ function buildDocxSubForm4Body(
           return;
         }
         cells.push(
-          makeDocxCell(getSubForm4CellValue(col.id, block, subRow), {
+          makeDocxCell(getSubForm4CellValue(col.id, block, subRow, showTransferInParens), {
             width: colWidths[i],
             bold: Boolean(col.bold) || block.isTotal || isSumLine,
             size: 16,
@@ -3702,7 +4008,14 @@ function buildDocxSubForm4Body(
     });
   });
 
-  return [
+  const footnoteText = getSubFormTransferFootnote(
+    analysis.transferredStudents.length,
+    showTransferInParens,
+    Boolean(options.subFormExcludeTransferOut),
+    false,
+  );
+
+  const elements: (Paragraph | Table)[] = [
     buildDocxSubMetaTable([
       [
         `${room.academicYear + 1}학년도 ${getNextGradeNumberLabel(room)}`,
@@ -3718,6 +4031,25 @@ function buildDocxSubForm4Body(
       rows: tableRows,
     }),
   ];
+
+  if (footnoteText) {
+    elements.push(
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        spacing: { before: 100, after: 0 },
+        children: [
+          new TextRun({
+            text: footnoteText,
+            size: 15,
+            color: DOCX_COLORS.muted,
+            font: DOCX_FONT,
+          }),
+        ],
+      }),
+    );
+  }
+
+  return elements;
 }
 
 export async function buildWordDocumentBlob(
@@ -3733,23 +4065,54 @@ export async function buildWordDocumentBlob(
   const contentWidth = isPortraitForm ? DOCX_PORTRAIT_CONTENT_WIDTH : DOCX_CONTENT_WIDTH;
 
   const subForm2Filter = options.subForm2ClassFilter ?? 1;
+  const subForm2RawLabel = getResolvedFormLabel('subForm2', options.customFormLabels);
+  const subForm2Seg = sanitizeExportFileSegment(
+    subForm2RawLabel === DEFAULT_EXPORT_FORM_LABELS.subForm2
+      ? '학급편성명단'
+      : subForm2RawLabel,
+    '학급편성명단',
+  );
   const fileSuffixMap: Record<ExportFormType, string> = {
-    form2: '배정참고자료',
-    form3: '학급편성집계표',
+    form2: sanitizeExportFileSegment(
+      getResolvedFormLabel('form2', options.customFormLabels),
+      '배정참고자료',
+    ),
+    form3: sanitizeExportFileSegment(
+      getResolvedFormLabel('form3', options.customFormLabels),
+      '학급편성집계표',
+    ),
     form4:
       (options.form4ClassFilter ?? 0) > 0
-        ? `신학년도편성명단_${getNewClassLabel(options.form4ClassFilter!)}`
-        : '신학년도편성명단',
+        ? `${sanitizeExportFileSegment(
+            getResolvedFormLabel('form4', options.customFormLabels),
+            '신학년도편성명단',
+          )}_${getNewClassLabel(options.form4ClassFilter!)}`
+        : sanitizeExportFileSegment(
+            getResolvedFormLabel('form4', options.customFormLabels),
+            '신학년도편성명단',
+          ),
     roster:
       (options.rosterClassFilter ?? 0) > 0
-        ? `학생명부_기존${options.rosterClassFilter}반`
-        : '학생명부',
+        ? `${sanitizeExportFileSegment(
+            getResolvedFormLabel('roster', options.customFormLabels),
+            '학생명부',
+          )}_기존${options.rosterClassFilter}반`
+        : sanitizeExportFileSegment(
+            getResolvedFormLabel('roster', options.customFormLabels),
+            '학생명부',
+          ),
     subForm2:
       subForm2Filter > 0
-        ? `학급편성명단_${getNewClassLabel(subForm2Filter)}`
-        : '학급편성명단',
-    subForm3: '학급편성인원현황',
-    subForm4: '반별배정현황',
+        ? `${subForm2Seg}_${getNewClassLabel(subForm2Filter)}`
+        : subForm2Seg,
+    subForm3: sanitizeExportFileSegment(
+      getResolvedFormLabel('subForm3', options.customFormLabels),
+      '학급편성인원현황',
+    ),
+    subForm4: sanitizeExportFileSegment(
+      getResolvedFormLabel('subForm4', options.customFormLabels),
+      '반별배정현황',
+    ),
   };
 
   let bodyElements: (Paragraph | Table)[] = [];
@@ -3828,7 +4191,8 @@ export async function buildWordDocumentBlob(
   });
 
   const blob = await Packer.toBlob(doc);
-  const fileName = `${room.schoolName}_${room.academicYear}학년도_${getGradeLabel(room.grade)}_${fileSuffixMap[formType]}.docx`;
+  const planTag = formatPlanFileTag(options.planLabel);
+  const fileName = `${room.schoolName}_${room.academicYear}학년도_${getGradeLabel(room.grade)}${planTag}_${fileSuffixMap[formType]}.docx`;
   return { blob, fileName };
 }
 

@@ -16,18 +16,28 @@ import {
   DEFAULT_CONSIDERATION_TAGS,
   SHEET_USAGE_GUIDELINES,
   getGradeLabel,
+  type AssignmentPlan,
+  type AssignmentPlanId,
   type ClassSheet,
   type GradeRoom,
 } from '../types/classAssignment';
 import { batchSaveAllClassSheets, updateRoomConfig } from '../lib/roomService';
 import { generateSampleGradeSheets } from '../lib/assignmentEngine';
+import { AssignmentPlanBar } from './AssignmentPlanBar';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface SetupViewProps {
   room: GradeRoom;
   sheets: ClassSheet[];
   user: User;
+  plans: AssignmentPlan[];
+  activePlanId: AssignmentPlanId;
+  activePlan?: AssignmentPlan | null;
   deletingRoom?: boolean;
+  onSelectPlan: (planId: AssignmentPlanId) => void;
+  onRequestCreatePlan: () => void;
+  onRequestEditPlan: (plan: AssignmentPlan) => void;
+  onRequestDeletePlan: (plan: AssignmentPlan) => void;
   onNotify: (msg: string) => void;
   onGoToInput: () => void;
   onDeleteRoom: () => Promise<void>;
@@ -43,7 +53,14 @@ export function SetupView({
   room,
   sheets,
   user,
+  plans,
+  activePlanId,
+  activePlan = null,
   deletingRoom = false,
+  onSelectPlan,
+  onRequestCreatePlan,
+  onRequestEditPlan,
+  onRequestDeletePlan,
   onNotify,
   onGoToInput,
   onDeleteRoom,
@@ -345,6 +362,31 @@ export function SetupView({
           </button>
         </div>
       </div>
+
+      {/* Multi-Plan Bar (Create / Switch / Edit / Delete Emergency Plans) */}
+      <AssignmentPlanBar
+        plans={plans}
+        activePlanId={activePlanId}
+        defaultNextClassCount={room.nextClassCount}
+        defaultMaxStudentsPerClass={room.maxStudentsPerClass}
+        onSelectPlan={onSelectPlan}
+        onRequestCreate={onRequestCreatePlan}
+        onRequestEdit={onRequestEditPlan}
+        onRequestDelete={onRequestDeletePlan}
+      />
+
+      {/* Active Emergency Plan Clarification */}
+      {activePlan && (
+        <div className="bg-[var(--color-primary-soft)] rounded-xl border border-[#0062CC]/25 px-4 py-2.5 text-xs text-[var(--color-text-primary)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="font-semibold text-[var(--color-primary)]">
+            현재 비상안({activePlan.label}) 선택 중
+          </span>
+          <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+          <span className="text-[var(--color-text-secondary)]">
+            아래 <strong>학급 기본 설정</strong>의 신학년도 반 수·최대정원은 <strong>기본안</strong> 기준이며, 비상안의 반 수({activePlan.nextClassCount}학급)·정원({activePlan.maxStudentsPerClass}명)은 위 <strong>편성안 설정</strong> 버튼에서 바로 수정할 수 있습니다.
+          </span>
+        </div>
+      )}
 
       {/* Main Two-Column Settings Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">

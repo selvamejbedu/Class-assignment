@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -22,15 +22,22 @@ import {
 } from 'lucide-react';
 import { auth, signOutUser } from './lib/firebase';
 import {
+  deleteAssignmentPlan,
   deleteGradeRoom,
   removeUserRoomShortcut,
+  saveAssignmentPlan,
+  subscribeAssignmentPlans,
   subscribeClassSheets,
   subscribeGradeRoom,
   subscribeUserRooms,
 } from './lib/roomService';
-import { analyzeGrade } from './lib/assignmentEngine';
+import { analyzeGrade, autoAssignClasses } from './lib/assignmentEngine';
 import {
+  ASSIGNMENT_PLAN_SLOTS,
   getGradeLabel,
+  type AssignmentPlan,
+  type AssignmentPlanId,
+  type AssignmentPlanSlotId,
   type ClassSheet,
   type GradeRoom,
   type UserRoomRef,
@@ -42,6 +49,11 @@ import { SetupView } from './components/SetupView';
 import { ClassInputView } from './components/ClassInputView';
 import { GradeDashboardView } from './components/GradeDashboardView';
 import { ExportCenterView } from './components/ExportCenterView';
+import {
+  AssignmentPlanModal,
+  type PlanCreateStartMode,
+} from './components/AssignmentPlanModal';
+import { ConfirmDialog } from './components/ConfirmDialog';
 
 function parseInviteFromUrl(): InviteRoomTarget | null {
   if (typeof window === 'undefined') return null;
@@ -94,6 +106,20 @@ function AppShell() {
 
   const [room, setRoom] = useState<GradeRoom | null>(null);
   const [sheets, setSheets] = useState<ClassSheet[]>([]);
+  const [plans, setPlans] = useState<AssignmentPlan[]>([]);
+  const [activePlanId, setActivePlanId] = useState<AssignmentPlanId>('default');
+  const [planModalState, setPlanModalState] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    editingPlan: AssignmentPlan | null;
+  }>({
+    open: false,
+    mode: 'create',
+    editingPlan: null,
+  });
+  const [planBusy, setPlanBusy] = useState(false);
+  const [pendingDeletePlan, setPendingDeletePlan] = useState<AssignmentPlan | null>(null);
+  const prevPlanExistsRef = useRef<boolean>(false);
   const [roomLoading, setRoomLoading] = useState(false);
   const [roomDeleting, setRoomDeleting] = useState(false);
 
@@ -190,6 +216,10 @@ function AppShell() {
         setActiveRoomId(null);
         setRoom(null);
         setSheets([]);
+        setPlans([]);
+        setActivePlanId('default');
+        setPendingDeletePlan(null);
+        setPlanModalState({ open: false, mode: 'create', editingPlan: null });
       }
     });
     return () => unsub();
@@ -217,6 +247,8 @@ function AppShell() {
       if (!activeRoomId) {
         setRoom(null);
         setSheets([]);
+        setPlans([]);
+        setActivePlanId('default');
       }
       return;
     }
@@ -267,17 +299,99 @@ function AppShell() {
     });
   }, [user, room?.roomId, room?.classCount, roomDeleting]);
 
-  const analysis = useMemo(() => {
-    if (!room) {
+  // Subscribe to deterministic emergency plans plan_1..3
+  useEffect(() => {
+    if (!user || !room || roomDeleting) {
+      if (!room) setPlans([]);
+      return;
+    }
+    return subscribeAssignmentPlans(room.roomId, (list) => {
+      setPlans(list);
+    });
+  }, [user, room?.roomId, roomDeleting]);
+
+  // Reset activePlanId to 'default' only when a previously existing active plan disappears (e.g. deleted)
+  useEffect(() => {
+    if (activePlanId === 'default') {
+      prevPlanExistsRef.current = false;
+      return;
+    }
+    const exists = plans.some((p) => p.planId === activePlanId);
+    if (exists) {
+      prevPlanExistsRef.current = true;
+    } else if (prevPlanExistsRef.current) {
+      prevPlanExistsRef.current = false;
+      setActivePlanId('default');
+    }
+  }, [activePlanId, plans]);
+
+  const activePlan = useMemo<AssignmentPlan | null>(() => {
+    if (activePlanId === 'default') return null;
+    return plans.find((p) => p.planId === activePlanId) ?? null;
+  }, [activePlanId, plans]);
+
+  const effectiveRoom = useMemo<GradeRoom | null>(() => {
+    if (!room) return null;
+    if (!activePlan) return room;
+    return {
+      ...room,
+      nextClassCount: activePlan.nextClassCount,
+      maxStudentsPerClass: activePlan.maxStudentsPerClass,
+    };
+  }, [room, activePlan]);
+
+  const effectiveSheets = useMemo<ClassSheet[]>(() => {
+    if (!activePlan) return sheets;
+    return sheets.map((sh) => ({
+      ...sh,
+      students: sh.students.map((st) => {
+        const rawAssigned = activePlan.assignments[st.id] ?? 0;
+        const assignedClass =
+          rawAssigned >= 1 && rawAssigned <= activePlan.nextClassCount
+            ? rawAssigned
+            : 0;
+        return {
+          ...st,
+          assignedClass,
+        };
+      }),
+    }));
+  }, [sheets, activePlan]);
+
+  const effectiveAnalysis = useMemo(() => {
+    if (!effectiveRoom) {
       return analyzeGrade([], 4, 25, []);
     }
     return analyzeGrade(
-      sheets,
-      room.nextClassCount,
-      room.maxStudentsPerClass,
-      room.considerationTags,
+      effectiveSheets,
+      effectiveRoom.nextClassCount,
+      effectiveRoom.maxStudentsPerClass,
+      effectiveRoom.considerationTags,
     );
-  }, [room, sheets]);
+  }, [effectiveRoom, effectiveSheets]);
+
+  const validStudentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const sh of sheets) {
+      for (const st of sh.students) {
+        ids.add(st.id);
+      }
+    }
+    return ids;
+  }, [sheets]);
+
+  const currentSourceAssignments = useMemo<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    const limit = effectiveRoom?.nextClassCount ?? 4;
+    for (const sh of effectiveSheets) {
+      for (const st of sh.students) {
+        if (st.assignedClass >= 1 && st.assignedClass <= limit) {
+          map[st.id] = st.assignedClass;
+        }
+      }
+    }
+    return map;
+  }, [effectiveSheets, effectiveRoom?.nextClassCount]);
 
   const notify = (
     msg: string,
@@ -301,6 +415,10 @@ function AppShell() {
 
   const handleEnterRoom = (roomId: string, initialTab?: WorkspaceTab) => {
     setActiveRoomId(roomId);
+    setPlans([]);
+    setActivePlanId('default');
+    setPendingDeletePlan(null);
+    setPlanModalState({ open: false, mode: 'create', editingPlan: null });
     setInviteTarget(null);
     setSelectedClass(1);
     setActiveTab(initialTab ?? (user?.isAnonymous ? 'input' : 'dashboard'));
@@ -337,6 +455,10 @@ function AppShell() {
     setActiveRoomId(null);
     setRoom(null);
     setSheets([]);
+    setPlans([]);
+    setActivePlanId('default');
+    setPendingDeletePlan(null);
+    setPlanModalState({ open: false, mode: 'create', editingPlan: null });
     setMobileMenuOpen(false);
     try {
       sessionStorage.removeItem('sindong_active_room_id');
@@ -354,6 +476,10 @@ function AppShell() {
       setActiveRoomId(null);
       setRoom(null);
       setSheets([]);
+      setPlans([]);
+      setActivePlanId('default');
+      setPendingDeletePlan(null);
+      setPlanModalState({ open: false, mode: 'create', editingPlan: null });
       setMobileMenuOpen(false);
       try {
         sessionStorage.removeItem('sindong_active_room_id');
@@ -371,6 +497,167 @@ function AppShell() {
       );
     } finally {
       setRoomDeleting(false);
+    }
+  };
+
+  const handleOpenCreatePlan = () => {
+    if (plans.length >= ASSIGNMENT_PLAN_SLOTS.length) {
+      notify('비상 편성안은 최대 3개까지 만들 수 있습니다.', 'warning');
+      return;
+    }
+    setPlanModalState({ open: true, mode: 'create', editingPlan: null });
+  };
+
+  const handleOpenEditPlan = (plan: AssignmentPlan) => {
+    setPlanModalState({ open: true, mode: 'edit', editingPlan: plan });
+  };
+
+  const handleSavePlanAssignments = async (
+    plan: AssignmentPlan,
+    nextAssignments: Record<string, number>,
+  ) => {
+    if (!user || !room) return;
+    await saveAssignmentPlan(
+      room.roomId,
+      {
+        planId: plan.planId,
+        label: plan.label,
+        nextClassCount: plan.nextClassCount,
+        maxStudentsPerClass: plan.maxStudentsPerClass,
+        assignments: nextAssignments,
+      },
+      user,
+      { isCreate: false, validStudentIds },
+    );
+  };
+
+  const handleCreatePlan = async (payload: {
+    planId: AssignmentPlanSlotId;
+    label: string;
+    nextClassCount: number;
+    maxStudentsPerClass: number;
+    startMode: PlanCreateStartMode;
+  }) => {
+    if (!user || !room) return;
+    setPlanBusy(true);
+    try {
+      const initialAssignments: Record<string, number> = {};
+      if (payload.startMode === 'auto') {
+        const assignedSheets = autoAssignClasses(
+          sheets,
+          payload.nextClassCount,
+          payload.maxStudentsPerClass,
+        );
+        for (const sh of assignedSheets) {
+          for (const st of sh.students) {
+            if (st.assignedClass >= 1 && st.assignedClass <= payload.nextClassCount) {
+              initialAssignments[st.id] = st.assignedClass;
+            }
+          }
+        }
+      } else if (payload.startMode === 'copy') {
+        for (const [studentId, assignedClass] of Object.entries(currentSourceAssignments)) {
+          if (assignedClass >= 1 && assignedClass <= payload.nextClassCount) {
+            initialAssignments[studentId] = assignedClass;
+          }
+        }
+      }
+
+      await saveAssignmentPlan(
+        room.roomId,
+        {
+          planId: payload.planId,
+          label: payload.label,
+          nextClassCount: payload.nextClassCount,
+          maxStudentsPerClass: payload.maxStudentsPerClass,
+          assignments: initialAssignments,
+        },
+        user,
+        { isCreate: true, validStudentIds },
+      );
+
+      prevPlanExistsRef.current = false;
+      setActivePlanId(payload.planId);
+      setPlanModalState({ open: false, mode: 'create', editingPlan: null });
+      notify(`「${payload.label}」 비상 편성안을 생성했습니다.`, 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? `편성안 생성 실패: ${err.message}` : '편성안 생성에 실패했습니다.',
+        'error',
+      );
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const handleEditPlan = async (payload: {
+    planId: AssignmentPlanSlotId;
+    label: string;
+    nextClassCount: number;
+    maxStudentsPerClass: number;
+  }) => {
+    if (!user || !room) return;
+    const existing = plans.find((p) => p.planId === payload.planId);
+    if (!existing) return;
+
+    setPlanBusy(true);
+    try {
+      const overflowCount = Object.values(existing.assignments).filter(
+        (cls) => cls > payload.nextClassCount,
+      ).length;
+
+      await saveAssignmentPlan(
+        room.roomId,
+        {
+          planId: payload.planId,
+          label: payload.label,
+          nextClassCount: payload.nextClassCount,
+          maxStudentsPerClass: payload.maxStudentsPerClass,
+          assignments: existing.assignments,
+        },
+        user,
+        { isCreate: false, validStudentIds },
+      );
+
+      setPlanModalState({ open: false, mode: 'create', editingPlan: null });
+      notify(
+        overflowCount > 0
+          ? `「${payload.label}」 설정을 저장했습니다. (범위 초과 ${overflowCount}명 미배정 처리)`
+          : `「${payload.label}」 설정을 저장했습니다.`,
+        'success',
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? `설정 저장 실패: ${err.message}` : '설정 저장에 실패했습니다.',
+        'error',
+      );
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  const handleConfirmDeletePlan = async () => {
+    if (!room || !pendingDeletePlan) return;
+    const target = pendingDeletePlan;
+    setPlanBusy(true);
+    try {
+      await deleteAssignmentPlan(room.roomId, target.planId);
+      if (activePlanId === target.planId) {
+        prevPlanExistsRef.current = false;
+        setActivePlanId('default');
+      }
+      if (planModalState.editingPlan?.planId === target.planId) {
+        setPlanModalState({ open: false, mode: 'create', editingPlan: null });
+      }
+      setPendingDeletePlan(null);
+      notify(`「${target.label}」 비상 편성안을 삭제했습니다.`, 'success');
+    } catch (err) {
+      notify(
+        err instanceof Error ? `편성안 삭제 실패: ${err.message}` : '편성안 삭제에 실패했습니다.',
+        'error',
+      );
+    } finally {
+      setPlanBusy(false);
     }
   };
 
@@ -585,13 +872,13 @@ function AppShell() {
                   <Icon className="w-4 h-4 shrink-0" />
                   {!sidebarCollapsed && <span>{item.label}</span>}
                 </span>
-                {item.id === 'dashboard' && analysis.conflicts.length > 0 && (
+                {item.id === 'dashboard' && effectiveAnalysis.conflicts.length > 0 && (
                   <span
                     className={`font-mono-num text-2xs font-semibold ${
                       sidebarCollapsed ? 'absolute top-1 right-1' : ''
                     } ${active ? 'text-white' : 'text-[var(--color-danger)]'}`}
                   >
-                    {analysis.conflicts.length}
+                    {effectiveAnalysis.conflicts.length}
                   </span>
                 )}
               </button>
@@ -604,7 +891,7 @@ function AppShell() {
               <div className="px-2.5 pb-1.5 flex items-center justify-between text-2xs font-semibold text-[var(--color-text-muted)]">
                 <span>반별 바로가기</span>
                 <span className="font-mono-num">
-                  {analysis.completedClassCount}/{room.classCount}
+                  {effectiveAnalysis.completedClassCount}/{room.classCount}
                 </span>
               </div>
             )}
@@ -773,7 +1060,7 @@ function AppShell() {
 
             <div className="flex-1 overflow-y-auto p-3 space-y-1">
               <div className="px-2 pb-1 text-2xs font-semibold text-[var(--color-text-muted)]">
-                반별 바로가기 ({analysis.completedClassCount}/{room.classCount})
+                반별 바로가기 ({effectiveAnalysis.completedClassCount}/{room.classCount})
               </div>
               {Array.from({ length: room.classCount }, (_, idx) => {
                 const cNum = idx + 1;
@@ -856,6 +1143,14 @@ function AppShell() {
               <span className="text-[var(--color-text-muted)] truncate">
                 {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
               </span>
+              {activePlan && (
+                <>
+                  <span className="hidden sm:inline text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+                  <span className="hidden sm:inline text-xs font-semibold text-[var(--color-primary)] truncate max-w-[180px]">
+                    {activePlan.label}
+                  </span>
+                </>
+              )}
             </div>
 
             {/* Mobile right theme button */}
@@ -870,7 +1165,7 @@ function AppShell() {
 
             {/* Desktop right concise summary */}
             <div className="hidden md:flex items-center gap-3 text-xs text-[var(--color-text-muted)] shrink-0 font-mono-num">
-              <span>재적 {analysis.totalActive}명</span>
+              <span>재적 {effectiveAnalysis.totalActive}명</span>
               <span aria-hidden="true">·</span>
               <button
                 type="button"
@@ -890,6 +1185,13 @@ function AppShell() {
               room={room}
               sheets={sheets}
               user={user}
+              plans={plans}
+              activePlanId={activePlanId}
+              activePlan={activePlan}
+              onSelectPlan={setActivePlanId}
+              onRequestCreatePlan={handleOpenCreatePlan}
+              onRequestEditPlan={handleOpenEditPlan}
+              onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
               deletingRoom={roomDeleting}
               onNotify={notify}
               onGoToInput={() => setActiveTab('input')}
@@ -901,21 +1203,39 @@ function AppShell() {
             <ClassInputView
               room={room}
               sheets={sheets}
-              analysis={analysis}
+              analysis={effectiveAnalysis}
               selectedClass={selectedClass}
               onSelectClass={setSelectedClass}
               user={user}
+              plans={plans}
+              activePlanId={activePlanId}
+              activePlan={activePlan}
+              onSelectPlan={setActivePlanId}
+              onRequestCreatePlan={handleOpenCreatePlan}
+              onRequestEditPlan={handleOpenEditPlan}
+              onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
+              onSavePlanAssignments={handleSavePlanAssignments}
               onNotify={notify}
               onGoToDashboard={() => setActiveTab('dashboard')}
             />
           )}
 
-          {activeTab === 'dashboard' && (
+          {activeTab === 'dashboard' && effectiveRoom && (
             <GradeDashboardView
-              room={room}
-              sheets={sheets}
-              analysis={analysis}
+              room={effectiveRoom}
+              sheets={effectiveSheets}
+              analysis={effectiveAnalysis}
               user={user}
+              plans={plans}
+              activePlanId={activePlanId}
+              activePlan={activePlan}
+              defaultNextClassCount={room.nextClassCount}
+              defaultMaxStudentsPerClass={room.maxStudentsPerClass}
+              onSelectPlan={setActivePlanId}
+              onRequestCreatePlan={handleOpenCreatePlan}
+              onRequestEditPlan={handleOpenEditPlan}
+              onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
+              onSavePlanAssignments={handleSavePlanAssignments}
               onNotify={notify}
               onJumpToClass={(cNum) => {
                 setSelectedClass(cNum);
@@ -924,11 +1244,20 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'export' && (
+          {activeTab === 'export' && effectiveRoom && (
             <ExportCenterView
-              room={room}
-              sheets={sheets}
-              analysis={analysis}
+              room={effectiveRoom}
+              sheets={effectiveSheets}
+              analysis={effectiveAnalysis}
+              plans={plans}
+              activePlanId={activePlanId}
+              activePlan={activePlan}
+              defaultNextClassCount={room.nextClassCount}
+              defaultMaxStudentsPerClass={room.maxStudentsPerClass}
+              onSelectPlan={setActivePlanId}
+              onRequestCreatePlan={handleOpenCreatePlan}
+              onRequestEditPlan={handleOpenEditPlan}
+              onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
               onNotify={notify}
               onGoToTab={setActiveTab}
             />
@@ -943,7 +1272,7 @@ function AppShell() {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
-            const conflictCount = item.id === 'dashboard' ? analysis.conflicts.length : 0;
+            const conflictCount = item.id === 'dashboard' ? effectiveAnalysis.conflicts.length : 0;
             return (
               <button
                 key={item.id}
@@ -971,6 +1300,44 @@ function AppShell() {
           })}
         </nav>
       </div>
+
+      <AssignmentPlanModal
+        open={planModalState.open}
+        mode={planModalState.mode}
+        editingPlan={planModalState.editingPlan}
+        existingPlans={plans}
+        defaultNextClassCount={room.nextClassCount}
+        defaultMaxStudentsPerClass={room.maxStudentsPerClass}
+        sourcePlanLabel={activePlan ? activePlan.label : '기본안'}
+        sourceNextClassCount={effectiveRoom?.nextClassCount ?? room.nextClassCount}
+        sourceAssignments={currentSourceAssignments}
+        totalActiveStudents={effectiveAnalysis.totalActive}
+        busy={planBusy}
+        onClose={() => {
+          if (!planBusy) {
+            setPlanModalState({ open: false, mode: 'create', editingPlan: null });
+          }
+        }}
+        onSubmitCreate={handleCreatePlan}
+        onSubmitEdit={handleEditPlan}
+        onRequestDelete={(plan) => setPendingDeletePlan(plan)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeletePlan)}
+        title="비상 편성안 삭제"
+        description={
+          pendingDeletePlan
+            ? `「${pendingDeletePlan.label}」 (${pendingDeletePlan.nextClassCount}학급 · 정원 ${pendingDeletePlan.maxStudentsPerClass}명) 비상 편성안과 해당 안의 반 배정 정보를 삭제합니다.\n기본안 및 학생 명부·참고사항 데이터는 그대로 유지됩니다.`
+            : ''
+        }
+        confirmLabel={planBusy ? '삭제 중...' : '삭제'}
+        tone="danger"
+        onConfirm={() => void handleConfirmDeletePlan()}
+        onCancel={() => {
+          if (!planBusy) setPendingDeletePlan(null);
+        }}
+      />
 
       {/* Status-Typed Notification Toast */}
       {toastNode}

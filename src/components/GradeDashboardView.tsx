@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -23,6 +23,8 @@ import {
   getNewClassRangeLabel,
   isTransferStudent,
   isTransferTag,
+  type AssignmentPlan,
+  type AssignmentPlanId,
   type ClassSheet,
   type Gender,
   type GradeAnalysis,
@@ -31,6 +33,7 @@ import {
 } from '../types/classAssignment';
 import { autoAssignClasses, autoAssignSingleClass } from '../lib/assignmentEngine';
 import { batchSaveAllClassSheets, saveClassSheet } from '../lib/roomService';
+import { AssignmentPlanBar } from './AssignmentPlanBar';
 import { ConfirmDialog } from './ConfirmDialog';
 import boyIcon3d from '../assets/images/boy_icon_3d_1796262282255.jpg';
 import girlIcon3d from '../assets/images/girl_icon_3d_1796262281896.jpg';
@@ -40,6 +43,19 @@ interface GradeDashboardViewProps {
   sheets: ClassSheet[];
   analysis: GradeAnalysis;
   user: User;
+  plans: AssignmentPlan[];
+  activePlanId: AssignmentPlanId;
+  activePlan: AssignmentPlan | null;
+  defaultNextClassCount: number;
+  defaultMaxStudentsPerClass: number;
+  onSelectPlan: (planId: AssignmentPlanId) => void;
+  onRequestCreatePlan: () => void;
+  onRequestEditPlan: (plan: AssignmentPlan) => void;
+  onRequestDeletePlan: (plan: AssignmentPlan) => void;
+  onSavePlanAssignments: (
+    plan: AssignmentPlan,
+    nextAssignments: Record<string, number>,
+  ) => Promise<void>;
   onNotify: (msg: string) => void;
   onJumpToClass: (classNumber: number) => void;
 }
@@ -50,9 +66,31 @@ type BoardColumnsMode = 'auto' | 'single' | 2 | 3 | 4 | 5 | 6;
 type FullscreenDisplayMode = 'tile' | 'list';
 
 const BOARD_COLS_STORAGE_KEY = 'class_assign_board_cols';
+const ORIGIN_BADGE_STORAGE_KEY = 'class_assign_show_origin_badge';
 const FULLSCREEN_MODE_STORAGE_KEY = 'class_assign_fullscreen_mode';
 const FULLSCREEN_SCALE_STORAGE_KEY = 'class_assign_fullscreen_scale';
 const FULLSCREEN_SCALE_LABELS = ['100%', '120%', '140%', '160%'] as const;
+const CONSIDERATION_ROW_MIN_HEIGHT_CLASSES = [
+  '',
+  'min-h-[1.75rem]',
+  'min-h-[3.75rem]',
+  'min-h-[5.75rem]',
+  'min-h-[7.75rem]',
+  'min-h-[9.75rem]',
+  'min-h-[11.75rem]',
+] as const;
+
+function loadSavedShowOriginBadge(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = localStorage.getItem(ORIGIN_BADGE_STORAGE_KEY);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
 
 function loadSavedBoardColumnsMode(): BoardColumnsMode {
   if (typeof window === 'undefined') return 'auto';
@@ -169,6 +207,16 @@ export function GradeDashboardView({
   sheets,
   analysis,
   user,
+  plans,
+  activePlanId,
+  activePlan,
+  defaultNextClassCount,
+  defaultMaxStudentsPerClass,
+  onSelectPlan,
+  onRequestCreatePlan,
+  onRequestEditPlan,
+  onRequestDeletePlan,
+  onSavePlanAssignments,
   onNotify,
   onJumpToClass,
 }: GradeDashboardViewProps) {
@@ -178,6 +226,9 @@ export function GradeDashboardView({
     loadSavedBoardColumnsMode(),
   );
   const [showDetails, setShowDetails] = useState(true);
+  const [showOriginBadge, setShowOriginBadge] = useState<boolean>(() =>
+    loadSavedShowOriginBadge(),
+  );
   const [originClassFilter, setOriginClassFilter] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [tagFilter, setTagFilter] = useState<string>('all');
@@ -189,6 +240,8 @@ export function GradeDashboardView({
   // Fullscreen name-grid mode state
   const [isFullscreen, setIsFullscreen] = useState(false);
   const wasNativeFullscreenRef = useRef(false);
+  const normalBoardRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenBoardRef = useRef<HTMLDivElement | null>(null);
   const [fullscreenUnassignedOpen, setFullscreenUnassignedOpen] = useState(true);
   const [fullscreenTagsOpen, setFullscreenTagsOpen] = useState(false);
   const [fullscreenMode, setFullscreenMode] = useState<FullscreenDisplayMode>(() =>
@@ -266,6 +319,18 @@ export function GradeDashboardView({
     } catch {
       // ignore
     }
+  };
+
+  const handleToggleOriginBadge = () => {
+    setShowOriginBadge((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ORIGIN_BADGE_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const totalNewClasses = Math.max(1, analysis.newClasses.length);
@@ -463,6 +528,18 @@ export function GradeDashboardView({
     [analysis.conflicts],
   );
 
+  const extractAssignmentsMap = (sourceSheets: ClassSheet[]): Record<string, number> => {
+    const map: Record<string, number> = {};
+    for (const sh of sourceSheets) {
+      for (const s of sh.students) {
+        if (s.assignedClass >= 1 && s.assignedClass <= room.nextClassCount) {
+          map[s.id] = s.assignedClass;
+        }
+      }
+    }
+    return map;
+  };
+
   const handleAutoAssign = async () => {
     if (analysis.totalActive === 0) {
       onNotify('먼저 반별 학생 명부를 입력해 주세요.');
@@ -475,12 +552,21 @@ export function GradeDashboardView({
         room.nextClassCount,
         room.maxStudentsPerClass,
       );
-      await batchSaveAllClassSheets(room.roomId, assignedSheets, user);
-      onNotify(
-        `총 ${analysis.totalActive}명을 ${getNewClassRangeLabel(
-          room.nextClassCount,
-        )}에 균등 편성했습니다.`,
-      );
+      if (activePlan) {
+        await onSavePlanAssignments(activePlan, extractAssignmentsMap(assignedSheets));
+        onNotify(
+          `[${activePlan.label}] 총 ${analysis.totalActive}명을 ${getNewClassRangeLabel(
+            room.nextClassCount,
+          )}에 균등 편성했습니다.`,
+        );
+      } else {
+        await batchSaveAllClassSheets(room.roomId, assignedSheets, user);
+        onNotify(
+          `총 ${analysis.totalActive}명을 ${getNewClassRangeLabel(
+            room.nextClassCount,
+          )}에 균등 편성했습니다.`,
+        );
+      }
     } catch (err) {
       onNotify(
         err instanceof Error ? `자동 편성 실패: ${err.message}` : '자동 편성에 실패했습니다.',
@@ -540,7 +626,9 @@ export function GradeDashboardView({
         return;
       }
 
-      if (modifiedSheets.length === 1) {
+      if (activePlan) {
+        await onSavePlanAssignments(activePlan, extractAssignmentsMap(nextSheets));
+      } else if (modifiedSheets.length === 1) {
         await saveClassSheet(room.roomId, modifiedSheets[0], user);
       } else {
         await batchSaveAllClassSheets(room.roomId, modifiedSheets, user);
@@ -548,13 +636,14 @@ export function GradeDashboardView({
 
       const crossClassNote =
         modifiedSheets.length > 1 ? ' (함께배정 학생 포함)' : '';
+      const planPrefix = activePlan ? `[${activePlan.label}] ` : '';
       if (onlyUnassigned) {
         onNotify(
-          `기존 ${targetClassNumber}반 미배정 ${prevUnassignedCount}명을 균등 편성했습니다.${crossClassNote}`,
+          `${planPrefix}기존 ${targetClassNumber}반 미배정 ${prevUnassignedCount}명을 균등 편성했습니다.${crossClassNote}`,
         );
       } else {
         onNotify(
-          `기존 ${targetClassNumber}반 전체(${targetSheet.students.length}명)를 ${getNewClassRangeLabel(
+          `${planPrefix}기존 ${targetClassNumber}반 전체(${targetSheet.students.length}명)를 ${getNewClassRangeLabel(
             room.nextClassCount,
           )}에 균등 편성했습니다.${crossClassNote}`,
         );
@@ -574,12 +663,17 @@ export function GradeDashboardView({
     setConfirmResetOpen(false);
     setBusy(true);
     try {
-      const resetSheets: ClassSheet[] = sheets.map((sh) => ({
-        ...sh,
-        students: sh.students.map((s) => ({ ...s, assignedClass: 0 })),
-      }));
-      await batchSaveAllClassSheets(room.roomId, resetSheets, user);
-      onNotify('신학년도 반 배정을 초기화했습니다.');
+      if (activePlan) {
+        await onSavePlanAssignments(activePlan, {});
+        onNotify(`[${activePlan.label}] 신학년도 반 배정을 초기화했습니다.`);
+      } else {
+        const resetSheets: ClassSheet[] = sheets.map((sh) => ({
+          ...sh,
+          students: sh.students.map((s) => ({ ...s, assignedClass: 0 })),
+        }));
+        await batchSaveAllClassSheets(room.roomId, resetSheets, user);
+        onNotify('신학년도 반 배정을 초기화했습니다.');
+      }
     } catch (err) {
       onNotify(
         err instanceof Error ? `초기화 실패: ${err.message}` : '배정 초기화에 실패했습니다.',
@@ -623,7 +717,17 @@ export function GradeDashboardView({
     if (modifiedSheets.length === 0) return;
 
     try {
-      if (modifiedSheets.length === 1) {
+      if (activePlan) {
+        const nextMap = extractAssignmentsMap(sheets);
+        groupIds.forEach((id) => {
+          if (targetNewClass >= 1 && targetNewClass <= room.nextClassCount) {
+            nextMap[id] = targetNewClass;
+          } else {
+            delete nextMap[id];
+          }
+        });
+        await onSavePlanAssignments(activePlan, nextMap);
+      } else if (modifiedSheets.length === 1) {
         await saveClassSheet(room.roomId, modifiedSheets[0], user);
       } else {
         await batchSaveAllClassSheets(room.roomId, modifiedSheets, user);
@@ -759,6 +863,121 @@ export function GradeDashboardView({
     analysis.unassignedStudents,
   ]);
 
+  const maxConsiderationRows = useMemo(() => {
+    if (boardConsiderationSummary.rows.length === 0) return 0;
+    let maxRows = 0;
+    for (let idx = 0; idx < analysis.newClasses.length; idx += 1) {
+      const activeCount = boardConsiderationSummary.rows.filter(
+        (row) => (row.byClass[idx] ?? 0) > 0,
+      ).length;
+      const rowsNeeded = Math.ceil(activeCount / 4);
+      if (rowsNeeded > maxRows) maxRows = rowsNeeded;
+    }
+    return maxRows;
+  }, [boardConsiderationSummary.rows, analysis.newClasses.length]);
+
+  const boardGroupPresence = useMemo(() => {
+    const activeOrigins: number[] = [];
+    let hasMale = false;
+    let hasFemale = false;
+
+    for (let cNum = 1; cNum <= room.classCount; cNum += 1) {
+      let originHasVisible = false;
+      for (const nc of analysis.newClasses) {
+        for (const s of nc.students) {
+          if (isTransferStudent(s)) continue;
+          if (!matchesFilter(s)) continue;
+          if (s.gender === '남') hasMale = true;
+          else hasFemale = true;
+          if (s.currentClass === cNum) originHasVisible = true;
+        }
+      }
+      if (originHasVisible) activeOrigins.push(cNum);
+    }
+
+    return { activeOrigins, hasMale, hasFemale };
+  }, [
+    room.classCount,
+    analysis.newClasses,
+    originClassFilter,
+    searchQuery,
+    tagFilter,
+    analysis.homonymNames,
+    conflictStudentMap,
+    analysis.togetherPartnersByStudentId,
+  ]);
+
+  const syncBoardGroupHeights = (container: HTMLElement | null) => {
+    if (!container) return;
+    const elements = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-sync-group]'),
+    );
+    if (elements.length === 0) return;
+
+    for (const el of elements) {
+      el.style.minHeight = '';
+    }
+
+    const maxHeights = new Map<string, number>();
+    for (const el of elements) {
+      const key = el.dataset.syncGroup;
+      if (!key) continue;
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      const prev = maxHeights.get(key) ?? 0;
+      if (h > prev) maxHeights.set(key, h);
+    }
+
+    for (const el of elements) {
+      const key = el.dataset.syncGroup;
+      if (!key) continue;
+      const target = maxHeights.get(key);
+      if (target && target > 0) {
+        el.style.minHeight = `${target}px`;
+      }
+    }
+  };
+
+  useLayoutEffect(() => {
+    const activeContainer = isFullscreen
+      ? fullscreenBoardRef.current
+      : workspaceTab === 'board'
+        ? normalBoardRef.current
+        : null;
+    if (!activeContainer) return;
+
+    syncBoardGroupHeights(activeContainer);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    let lastWidth = Math.round(activeContainer.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const nextWidth = Math.round(entry.contentRect.width);
+      if (nextWidth !== lastWidth) {
+        lastWidth = nextWidth;
+        syncBoardGroupHeights(activeContainer);
+      }
+    });
+    observer.observe(activeContainer);
+    return () => observer.disconnect();
+  }, [
+    isFullscreen,
+    workspaceTab,
+    fullscreenMode,
+    fullscreenScale,
+    boardViewStyle,
+    boardColumnsMode,
+    showDetails,
+    showOriginBadge,
+    originClassFilter,
+    searchQuery,
+    tagFilter,
+    analysis.newClasses,
+    room.classCount,
+    room.nextClassCount,
+    maxConsiderationRows,
+  ]);
+
   const assignedCount = analysis.totalActive - analysis.unassignedStudents.length;
   const assignRate =
     analysis.totalActive > 0 ? Math.round((assignedCount / analysis.totalActive) * 100) : 0;
@@ -882,14 +1101,17 @@ export function GradeDashboardView({
             : 'text-2xs';
     const genderIconSize: 'md' | 'lg' | 'xl' =
       scale >= 3 ? 'xl' : scale === 2 ? 'lg' : 'md';
-    const subIndentClass =
-      scale >= 3
+    const subIndentClass = showOriginBadge
+      ? scale >= 3
         ? 'pl-[4.725rem]'
         : scale >= 2
           ? 'pl-[4.725rem]'
           : scale === 1
             ? 'pl-[4.325rem]'
-            : 'pl-[4.075rem]';
+            : 'pl-[4.075rem]'
+      : scale >= 1
+        ? 'pl-[1.875rem]'
+        : 'pl-[1.625rem]';
     const newNumWidthClass = scale >= 1 ? 'w-6' : 'w-5';
     const originBadgeWidthClass = scale >= 2 ? 'w-[2.85rem]' : 'w-[2.45rem]';
 
@@ -943,12 +1165,14 @@ export function GradeDashboardView({
                 {newNum}
               </span>
             )}
-            <span
-              className={`inline-flex items-center justify-center ${originBadgeWidthClass} px-1 py-0.5 rounded font-mono-num ${metaTextClass} font-bold leading-none shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
-              title={`기존 ${student.currentClass}반 ${student.studentNumber}번`}
-            >
-              {student.currentClass}-{student.studentNumber}
-            </span>
+            {showOriginBadge && (
+              <span
+                className={`inline-flex items-center justify-center ${originBadgeWidthClass} px-1 py-0.5 rounded font-mono-num ${metaTextClass} font-bold leading-none shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+                title={`기존 ${student.currentClass}반 ${student.studentNumber}번`}
+              >
+                {student.currentClass}-{student.studentNumber}
+              </span>
+            )}
             <Gender3DIcon gender={student.gender} size={genderIconSize} />
             <span className={`${nameTextClass} text-[var(--color-text-primary)] truncate`}>
               {student.name}
@@ -992,45 +1216,42 @@ export function GradeDashboardView({
     orderStudentsForClass(students, boardViewStyle);
 
   const renderNewClassStudentList = (orderedVisible: StudentRecord[], scale = 0) => {
-    if (orderedVisible.length === 0) {
-      return (
-        <div className="py-12 px-3 text-center text-2xs text-[var(--color-text-muted)]">
-          배정된 학생 없음
-        </div>
-      );
-    }
-
     const headerTextClass =
       scale >= 3 ? 'text-[13px]' : scale >= 1 ? 'text-xs' : 'text-2xs';
     const headerPadClass = scale >= 2 ? 'px-3.5 py-1.5' : 'px-3 py-1';
 
     const regularStudents = orderedVisible.filter((s) => !isTransferStudent(s));
     const transferStudents = orderedVisible.filter(isTransferStudent);
-    const groupedByOrigin = Array.from({ length: room.classCount }, (_, i) => {
-      const cNum = i + 1;
-      return {
-        classNumber: cNum,
-        students: regularStudents.filter((s) => s.currentClass === cNum),
-      };
-    }).filter((g) => g.students.length > 0);
-
     const maleList = regularStudents.filter((s) => s.gender === '남');
     const femaleList = regularStudents.filter((s) => s.gender === '여');
 
     if (boardViewStyle === 'byOrigin') {
+      if (boardGroupPresence.activeOrigins.length === 0 && transferStudents.length === 0) {
+        return (
+          <div className="py-12 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+            배정된 학생 없음
+          </div>
+        );
+      }
+
       return (
         <div>
-          {groupedByOrigin.map((group) => {
-            const gTheme = getClassColorTheme(group.classNumber);
-            const gMale = group.students.filter((s) => s.gender === '남').length;
-            const gFemale = group.students.filter((s) => s.gender === '여').length;
+          {boardGroupPresence.activeOrigins.map((cNum, gIdx) => {
+            const groupStudents = regularStudents.filter((s) => s.currentClass === cNum);
+            const gTheme = getClassColorTheme(cNum);
+            const gMale = groupStudents.filter((s) => s.gender === '남').length;
+            const gFemale = groupStudents.filter((s) => s.gender === '여').length;
             return (
-              <div key={group.classNumber}>
-                <div className={`${headerPadClass} bg-[var(--color-surface-subtle)] border-y first:border-t-0 border-[var(--color-border-subtle)] flex items-center justify-between gap-2`}>
+              <div key={cNum} data-sync-group={`origin-${cNum}`}>
+                <div
+                  className={`${headerPadClass} bg-[var(--color-surface-subtle)] ${
+                    gIdx === 0 ? 'border-b' : 'border-y'
+                  } border-[var(--color-border-subtle)] flex items-center justify-between gap-2`}
+                >
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className={`w-2 h-2 rounded-xs shrink-0 ${gTheme.swatchBg}`} />
                     <span className={`${headerTextClass} font-bold ${gTheme.titleText}`}>
-                      {group.classNumber}반
+                      {cNum}반
                     </span>
                   </div>
                   <div className={`flex items-center gap-1.5 ${headerTextClass} font-mono-num shrink-0`}>
@@ -1041,13 +1262,19 @@ export function GradeDashboardView({
                       여{gFemale}
                     </span>
                     <span className="font-semibold text-[var(--color-text-primary)]">
-                      {group.students.length}명
+                      {groupStudents.length}명
                     </span>
                   </div>
                 </div>
-                <div className="divide-y divide-[var(--color-border-subtle)]">
-                  {group.students.map((student) => renderFlatStudentRow(student, scale))}
-                </div>
+                {groupStudents.length > 0 ? (
+                  <div className="divide-y divide-[var(--color-border-subtle)]">
+                    {groupStudents.map((student) => renderFlatStudentRow(student, scale))}
+                  </div>
+                ) : (
+                  <div className="py-2 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+                    없음
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1071,10 +1298,22 @@ export function GradeDashboardView({
     }
 
     if (boardViewStyle === 'byGender') {
+      if (
+        !boardGroupPresence.hasMale &&
+        !boardGroupPresence.hasFemale &&
+        transferStudents.length === 0
+      ) {
+        return (
+          <div className="py-12 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+            배정된 학생 없음
+          </div>
+        );
+      }
+
       return (
         <div>
-          {maleList.length > 0 && (
-            <div>
+          {boardGroupPresence.hasMale && (
+            <div data-sync-group="gender-male">
               <div className={`${headerPadClass} bg-[var(--color-surface-subtle)] border-b border-[var(--color-border-subtle)] flex items-center justify-between ${headerTextClass}`}>
                 <span className="inline-flex items-center gap-1.5 font-semibold text-sky-700 dark:text-sky-300">
                   <Gender3DIcon gender="남" size="xs" />
@@ -1084,14 +1323,24 @@ export function GradeDashboardView({
                   {maleList.length}명
                 </span>
               </div>
-              <div className="divide-y divide-[var(--color-border-subtle)]">
-                {maleList.map((student) => renderFlatStudentRow(student, scale))}
-              </div>
+              {maleList.length > 0 ? (
+                <div className="divide-y divide-[var(--color-border-subtle)]">
+                  {maleList.map((student) => renderFlatStudentRow(student, scale))}
+                </div>
+              ) : (
+                <div className="py-2 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+                  없음
+                </div>
+              )}
             </div>
           )}
-          {femaleList.length > 0 && (
-            <div>
-              <div className={`${headerPadClass} bg-[var(--color-surface-subtle)] border-y border-[var(--color-border-subtle)] flex items-center justify-between ${headerTextClass}`}>
+          {boardGroupPresence.hasFemale && (
+            <div data-sync-group="gender-female">
+              <div
+                className={`${headerPadClass} bg-[var(--color-surface-subtle)] ${
+                  boardGroupPresence.hasMale ? 'border-y' : 'border-b'
+                } border-[var(--color-border-subtle)] flex items-center justify-between ${headerTextClass}`}
+              >
                 <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700 dark:text-rose-300">
                   <Gender3DIcon gender="여" size="xs" />
                   여학생
@@ -1100,9 +1349,15 @@ export function GradeDashboardView({
                   {femaleList.length}명
                 </span>
               </div>
-              <div className="divide-y divide-[var(--color-border-subtle)]">
-                {femaleList.map((student) => renderFlatStudentRow(student, scale))}
-              </div>
+              {femaleList.length > 0 ? (
+                <div className="divide-y divide-[var(--color-border-subtle)]">
+                  {femaleList.map((student) => renderFlatStudentRow(student, scale))}
+                </div>
+              ) : (
+                <div className="py-2 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+                  없음
+                </div>
+              )}
             </div>
           )}
           {transferStudents.length > 0 && (
@@ -1124,9 +1379,20 @@ export function GradeDashboardView({
       );
     }
 
+    if (orderedVisible.length === 0) {
+      return (
+        <div className="py-12 px-3 text-center text-2xs text-[var(--color-text-muted)]">
+          배정된 학생 없음
+        </div>
+      );
+    }
+
     return (
       <div>
-        <div className="divide-y divide-[var(--color-border-subtle)]">
+        <div
+          data-sync-group="name-regular"
+          className="divide-y divide-[var(--color-border-subtle)]"
+        >
           {regularStudents.map((student) => renderFlatStudentRow(student, scale))}
         </div>
         {transferStudents.length > 0 && (
@@ -1152,6 +1418,8 @@ export function GradeDashboardView({
     nc: (typeof analysis.newClasses)[number],
     ncIndex: number,
   ) => {
+    if (maxConsiderationRows === 0) return null;
+
     const activeClassTags = boardConsiderationSummary.rows
       .map((row) => ({
         tag: row.tag,
@@ -1159,14 +1427,20 @@ export function GradeDashboardView({
       }))
       .filter((item) => item.count > 0);
 
-    if (activeClassTags.length === 0) return null;
-
     const taggedClassStudentCount = nc.students.filter(
       (s) => s.considerations.length > 0 || isTransferStudent(s),
     ).length;
 
+    const rowHeightClass =
+      CONSIDERATION_ROW_MIN_HEIGHT_CLASSES[
+        Math.min(maxConsiderationRows, CONSIDERATION_ROW_MIN_HEIGHT_CLASSES.length - 1)
+      ] ?? 'min-h-[1.75rem]';
+
     return (
-      <div className="shrink-0 px-3 py-2 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/55">
+      <div
+        data-sync-group="consideration-footer"
+        className="shrink-0 px-2.5 py-2 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/55"
+      >
         <div className="flex items-center justify-between gap-1 mb-1.5">
           <span className="text-[11px] font-semibold text-[var(--color-text-secondary)]">
             배정참고사항
@@ -1175,34 +1449,44 @@ export function GradeDashboardView({
             {taggedClassStudentCount}명
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          {activeClassTags.map(({ tag, count }) => {
-            const filterKey = isTransferTag(tag) ? 'transferred' : tag;
-            const isFilterActive = tagFilter === filterKey;
-            return (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setTagFilter(isFilterActive ? 'all' : filterKey)}
-                title={`${tag} 학생만 보기 (${count}명)`}
-                className={`h-7 px-2 rounded text-[11px] font-medium flex items-center justify-between gap-1.5 min-w-0 transition-colors duration-150 cursor-pointer ${
-                  isFilterActive
-                    ? 'bg-[#0062CC] text-white'
-                    : 'bg-[var(--color-surface)] border border-[var(--color-border-subtle)] text-[var(--color-text-primary)] hover:border-[#0062CC]/40'
-                }`}
-              >
-                <span className="truncate">{tag}</span>
-                <span
-                  className={`font-mono-num font-bold shrink-0 ${
-                    isFilterActive ? 'text-white/90' : 'text-[var(--color-primary)]'
+        {activeClassTags.length === 0 ? (
+          <div
+            className={`${rowHeightClass} flex items-center justify-center text-[11px] text-[var(--color-text-muted)]`}
+          >
+            없음
+          </div>
+        ) : (
+          <div
+            className={`grid grid-cols-4 auto-rows-[1.75rem] gap-1 content-start ${rowHeightClass}`}
+          >
+            {activeClassTags.map(({ tag, count }) => {
+              const filterKey = isTransferTag(tag) ? 'transferred' : tag;
+              const isFilterActive = tagFilter === filterKey;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setTagFilter(isFilterActive ? 'all' : filterKey)}
+                  title={`${tag} 학생만 보기 (${count}명)`}
+                  className={`h-7 px-1.5 rounded text-[10px] leading-none font-medium flex items-center justify-between gap-0.5 min-w-0 transition-colors duration-150 cursor-pointer ${
+                    isFilterActive
+                      ? 'bg-[#0062CC] text-white'
+                      : 'bg-[var(--color-surface)] border border-[var(--color-border-subtle)] text-[var(--color-text-primary)] hover:border-[#0062CC]/40'
                   }`}
                 >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <span className="truncate min-w-0">{tag}</span>
+                  <span
+                    className={`font-mono-num font-bold shrink-0 ${
+                      isFilterActive ? 'text-white/90' : 'text-[var(--color-primary)]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -1431,14 +1715,22 @@ export function GradeDashboardView({
           <Gender3DIcon gender={student.gender} size={tileIconSize} />
         </div>
 
-        <div className={`mt-1.5 flex items-center justify-between gap-1 ${tileMetaClass} leading-none min-w-0`}>
-          <span
-            className={`inline-flex items-center justify-center min-w-[2.25rem] px-1 py-0.5 rounded font-mono-num font-bold shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+        {(showOriginBadge || statusTag) && (
+          <div
+            className={`mt-1.5 flex items-center ${
+              showOriginBadge ? 'justify-between' : 'justify-start'
+            } gap-1 ${tileMetaClass} leading-none min-w-0`}
           >
-            {student.currentClass}-{student.studentNumber}
-          </span>
-          {statusTag}
-        </div>
+            {showOriginBadge && (
+              <span
+                className={`inline-flex items-center justify-center min-w-[2.25rem] px-1 py-0.5 rounded font-mono-num font-bold shrink-0 ${originTheme.headerBg} ${originTheme.titleText}`}
+              >
+                {student.currentClass}-{student.studentNumber}
+              </span>
+            )}
+            {statusTag}
+          </div>
+        )}
       </div>
     );
   };
@@ -1452,6 +1744,7 @@ export function GradeDashboardView({
             학년현황판 · {newClassRangeText}
           </h1>
           <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+            {activePlan ? `${activePlan.label} · ` : ''}
             {room.schoolName} {getGradeLabel(room.grade)} · 학급당 최대정원{' '}
             <span className="font-mono-num">{room.maxStudentsPerClass}명</span>
           </p>
@@ -1487,6 +1780,17 @@ export function GradeDashboardView({
           </button>
         </div>
       </div>
+
+      <AssignmentPlanBar
+        plans={plans}
+        activePlanId={activePlanId}
+        defaultNextClassCount={defaultNextClassCount}
+        defaultMaxStudentsPerClass={defaultMaxStudentsPerClass}
+        onSelectPlan={onSelectPlan}
+        onRequestCreate={onRequestCreatePlan}
+        onRequestEdit={onRequestEditPlan}
+        onRequestDelete={onRequestDeletePlan}
+      />
 
       {/* 1.5 KPI Summary Strip (Flat 4-column bar) */}
       <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] grid grid-cols-2 lg:grid-cols-4 overflow-hidden">
@@ -1692,7 +1996,23 @@ export function GradeDashboardView({
 
               <button
                 type="button"
+                onClick={handleToggleOriginBadge}
+                aria-pressed={showOriginBadge}
+                className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                  showOriginBadge
+                    ? 'bg-black/[0.06] dark:bg-white/[0.1] text-[var(--color-text-primary)]'
+                    : 'text-[var(--color-text-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                }`}
+                title="학생별 기존 반·번호 표시/숨김"
+              >
+                {showOriginBadge ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                기존반·번호
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowDetails((prev) => !prev)}
+                aria-pressed={showDetails}
                 className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                   showDetails
                     ? 'bg-black/[0.06] dark:bg-white/[0.1] text-[var(--color-text-primary)]'
@@ -1819,6 +2139,7 @@ export function GradeDashboardView({
             {/* New Classes Board */}
             <div className="overflow-x-auto pb-1">
               <div
+                ref={normalBoardRef}
                 className="grid gap-[clamp(0.5rem,0.35rem+0.4vw,0.85rem)] items-stretch"
                 style={{
                   gridTemplateColumns: `repeat(${effectiveBoardCols}, minmax(${normalBoardMinColWidth}, 1fr))`,
@@ -1870,7 +2191,10 @@ export function GradeDashboardView({
                             : 'border-[var(--color-border)]'
                       }`}
                     >
-                      <div className="px-3.5 py-3 border-b border-[var(--color-border-subtle)] shrink-0">
+                      <div
+                        data-sync-group="card-header"
+                        className="px-3.5 py-3 border-b border-[var(--color-border-subtle)] shrink-0"
+                      >
                         <div className="flex items-baseline justify-between gap-2">
                           <h2 className="text-base font-bold text-[var(--color-text-primary)]">
                             {newClassName}
@@ -2431,6 +2755,7 @@ export function GradeDashboardView({
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
               <h2 className="font-display text-sm font-bold text-[var(--color-text-primary)] whitespace-nowrap">
                 {getGradeLabel(room.grade)} 편성 전체 현황 · {newClassRangeText}
+                {activePlan ? ` · ${activePlan.label}` : ''}
               </h2>
               <div className="hidden sm:flex items-center gap-2 text-2xs font-mono-num text-[var(--color-text-secondary)]">
                 <span className="inline-flex items-center gap-1.5">
@@ -2583,7 +2908,23 @@ export function GradeDashboardView({
 
               <button
                 type="button"
+                onClick={handleToggleOriginBadge}
+                aria-pressed={showOriginBadge}
+                className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                  showOriginBadge
+                    ? 'bg-black/[0.06] dark:bg-white/[0.1] text-[var(--color-text-primary)]'
+                    : 'text-[var(--color-text-secondary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                }`}
+                title="학생별 기존 반·번호 표시/숨김"
+              >
+                {showOriginBadge ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                반·번호
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowDetails((prev) => !prev)}
+                aria-pressed={showDetails}
                 className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-2xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                   showDetails
                     ? 'bg-black/[0.06] dark:bg-white/[0.1] text-[var(--color-text-primary)]'
@@ -2705,6 +3046,7 @@ export function GradeDashboardView({
           {/* Main Fullscreen Multi-Class Name-Tile Matrix */}
           <div className="flex-1 min-h-0 overflow-auto p-2.5">
             <div
+              ref={fullscreenBoardRef}
               className="grid gap-2.5 min-h-full items-stretch"
               style={{
                 gridTemplateColumns: `repeat(${effectiveBoardCols}, minmax(${fullscreenBoardMinColWidth}, 1fr))`,
@@ -2736,13 +3078,6 @@ export function GradeDashboardView({
 
                 const regularStudents = orderedVisible.filter((s) => !isTransferStudent(s));
                 const transferStudents = orderedVisible.filter(isTransferStudent);
-                const groupedByOrigin = Array.from({ length: room.classCount }, (_, i) => {
-                  const cNum = i + 1;
-                  return {
-                    classNumber: cNum,
-                    students: regularStudents.filter((s) => s.currentClass === cNum),
-                  };
-                }).filter((g) => g.students.length > 0);
 
                 return (
                   <div
@@ -2773,7 +3108,10 @@ export function GradeDashboardView({
                     }`}
                   >
                     {/* Compact Class Header */}
-                    <div className="shrink-0 px-3 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60">
+                    <div
+                      data-sync-group="card-header"
+                      className="shrink-0 px-3 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)]/60"
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <h3
@@ -2850,38 +3188,81 @@ export function GradeDashboardView({
                       </div>
                     ) : (
                       <div className="flex-1 min-h-0 overflow-y-auto p-2">
-                        {orderedVisible.length === 0 ? (
-                          <div className="py-10 text-center text-2xs text-[var(--color-text-muted)]">
-                            배정된 학생 없음
-                          </div>
-                        ) : boardViewStyle === 'byOrigin' ? (
-                          <div className="space-y-2">
-                            {groupedByOrigin.map((group) => {
-                              const gTheme = getClassColorTheme(group.classNumber);
-                              const gMale = group.students.filter((s) => s.gender === '남').length;
-                              const gFemale = group.students.filter((s) => s.gender === '여').length;
-                              const groupHeaderTextClass =
-                                fullscreenScale >= 2 ? 'text-xs' : 'text-[11px]';
-                              return (
-                                <div key={group.classNumber}>
-                                  <div className="mb-1 px-2 py-0.5 rounded bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] flex items-center justify-between gap-1.5">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className={`w-2 h-2 rounded-xs shrink-0 ${gTheme.swatchBg}`} />
-                                      <span className={`${groupHeaderTextClass} font-bold ${gTheme.titleText}`}>
-                                        {group.classNumber}반
-                                      </span>
+                        {boardViewStyle === 'byOrigin' ? (
+                          boardGroupPresence.activeOrigins.length === 0 &&
+                          transferStudents.length === 0 ? (
+                            <div className="py-10 text-center text-2xs text-[var(--color-text-muted)]">
+                              배정된 학생 없음
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              {boardGroupPresence.activeOrigins.map((cNum) => {
+                                const groupStudents = regularStudents.filter(
+                                  (s) => s.currentClass === cNum,
+                                );
+                                const gTheme = getClassColorTheme(cNum);
+                                const gMale = groupStudents.filter((s) => s.gender === '남').length;
+                                const gFemale = groupStudents.filter((s) => s.gender === '여').length;
+                                const groupHeaderTextClass =
+                                  fullscreenScale >= 2 ? 'text-xs' : 'text-[11px]';
+                                return (
+                                  <div key={cNum} data-sync-group={`fs-origin-${cNum}`}>
+                                    <div className="mb-1 px-2 py-0.5 rounded bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] flex items-center justify-between gap-1.5">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className={`w-2 h-2 rounded-xs shrink-0 ${gTheme.swatchBg}`} />
+                                        <span className={`${groupHeaderTextClass} font-bold ${gTheme.titleText}`}>
+                                          {cNum}반
+                                        </span>
+                                      </div>
+                                      <div className={`flex items-center gap-1.5 ${groupHeaderTextClass} font-mono-num shrink-0`}>
+                                        <span className="text-sky-700 dark:text-sky-400 font-medium">
+                                          남{gMale}
+                                        </span>
+                                        <span className="text-rose-700 dark:text-rose-400 font-medium">
+                                          여{gFemale}
+                                        </span>
+                                        <span className="font-semibold text-[var(--color-text-primary)]">
+                                          {groupStudents.length}명
+                                        </span>
+                                      </div>
                                     </div>
-                                    <div className={`flex items-center gap-1.5 ${groupHeaderTextClass} font-mono-num shrink-0`}>
-                                      <span className="text-sky-700 dark:text-sky-400 font-medium">
-                                        남{gMale}
-                                      </span>
-                                      <span className="text-rose-700 dark:text-rose-400 font-medium">
-                                        여{gFemale}
-                                      </span>
-                                      <span className="font-semibold text-[var(--color-text-primary)]">
-                                        {group.students.length}명
-                                      </span>
-                                    </div>
+                                    {groupStudents.length > 0 ? (
+                                      <div
+                                        className="grid gap-1.5 content-start"
+                                        style={{
+                                          gridTemplateColumns: `repeat(auto-fill, minmax(${fullscreenTileMinWidth}px, 1fr))`,
+                                        }}
+                                      >
+                                        {groupStudents.map((student) =>
+                                          renderFullscreenStudentTile(student, true, fullscreenScale),
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="py-1.5 text-center text-[11px] text-[var(--color-text-muted)]">
+                                        없음
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+
+                              {transferStudents.length > 0 && (
+                                <div>
+                                  <div className="mb-1 px-2 py-0.5 rounded bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border border-amber-500/20 flex items-center justify-between gap-1.5">
+                                    <span
+                                      className={`${
+                                        fullscreenScale >= 2 ? 'text-xs' : 'text-[11px]'
+                                      } font-semibold text-[var(--color-warning)]`}
+                                    >
+                                      전출예정 (뒷번호)
+                                    </span>
+                                    <span
+                                      className={`${
+                                        fullscreenScale >= 2 ? 'text-xs' : 'text-[10px]'
+                                      } font-mono-num text-[var(--color-warning)] shrink-0`}
+                                    >
+                                      {transferStudents.length}명
+                                    </span>
                                   </div>
                                   <div
                                     className="grid gap-1.5 content-start"
@@ -2889,47 +3270,21 @@ export function GradeDashboardView({
                                       gridTemplateColumns: `repeat(auto-fill, minmax(${fullscreenTileMinWidth}px, 1fr))`,
                                     }}
                                   >
-                                    {group.students.map((student) =>
+                                    {transferStudents.map((student) =>
                                       renderFullscreenStudentTile(student, true, fullscreenScale),
                                     )}
                                   </div>
                                 </div>
-                              );
-                            })}
-
-                            {transferStudents.length > 0 && (
-                              <div>
-                                <div className="mb-1 px-2 py-0.5 rounded bg-amber-500/[0.08] dark:bg-amber-500/[0.14] border border-amber-500/20 flex items-center justify-between gap-1.5">
-                                  <span
-                                    className={`${
-                                      fullscreenScale >= 2 ? 'text-xs' : 'text-[11px]'
-                                    } font-semibold text-[var(--color-warning)]`}
-                                  >
-                                    전출예정 (뒷번호)
-                                  </span>
-                                  <span
-                                    className={`${
-                                      fullscreenScale >= 2 ? 'text-xs' : 'text-[10px]'
-                                    } font-mono-num text-[var(--color-warning)] shrink-0`}
-                                  >
-                                    {transferStudents.length}명
-                                  </span>
-                                </div>
-                                <div
-                                  className="grid gap-1.5 content-start"
-                                  style={{
-                                    gridTemplateColumns: `repeat(auto-fill, minmax(${fullscreenTileMinWidth}px, 1fr))`,
-                                  }}
-                                >
-                                  {transferStudents.map((student) =>
-                                    renderFullscreenStudentTile(student, true, fullscreenScale),
-                                  )}
-                                </div>
-                              </div>
-                            )}
+                              )}
+                            </div>
+                          )
+                        ) : orderedVisible.length === 0 ? (
+                          <div className="py-10 text-center text-2xs text-[var(--color-text-muted)]">
+                            배정된 학생 없음
                           </div>
                         ) : (
                           <div
+                            data-sync-group="fs-flat-grid"
                             className="grid gap-1.5 content-start"
                             style={{
                               gridTemplateColumns: `repeat(auto-fill, minmax(${fullscreenTileMinWidth}px, 1fr))`,
@@ -3098,7 +3453,11 @@ export function GradeDashboardView({
         open={confirmResetOpen}
         tone="danger"
         title="반 배정 초기화"
-        description="모든 학생의 신학년도 반 배정이 미배정으로 초기화됩니다."
+        description={
+          activePlan
+            ? `현재 선택된 '${activePlan.label}'의 모든 신학년도 반 배정이 미배정으로 초기화됩니다. (기본안 및 다른 비상안은 유지됩니다.)`
+            : '모든 학생의 신학년도 반 배정이 미배정으로 초기화됩니다.'
+        }
         confirmLabel="초기화"
         onConfirm={() => void handleResetAssignments()}
         onCancel={() => setConfirmResetOpen(false)}

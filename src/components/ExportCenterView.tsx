@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -13,6 +13,7 @@ import {
   FileText,
   GripVertical,
   Layers,
+  Pencil,
   Plus,
   Printer,
   RotateCcw,
@@ -25,6 +26,8 @@ import {
   getGradeLabel,
   getNewClassLabel,
   isTransferStudent,
+  type AssignmentPlan,
+  type AssignmentPlanId,
   type ClassSheet,
   type ExportFormType,
   type GradeAnalysis,
@@ -32,6 +35,7 @@ import {
   type WorkspaceTab,
 } from '../types/classAssignment';
 import {
+  DEFAULT_EXPORT_FORM_LABELS,
   buildSubForm2Pages,
   buildSubForm3HeaderSegments,
   buildSubForm3Rows,
@@ -45,22 +49,36 @@ import {
   getNextGradeLabel,
   getNextGradeNumberLabel,
   getResolvedColumns,
+  getResolvedFormLabel,
   getSpecialStudents,
   getSubForm2CellValue,
   getSubForm3CellValue,
   getSubForm4CellValue,
+  getSubFormTransferFootnote,
+  resolveExportFormLabels,
   type ColumnAlign,
   type CustomizableExportForm,
   type ExportColumnAlignConfig,
   type ExportColumnConfig,
   type ExportColumnDef,
+  type ExportFormLabelConfig,
   type SubForm2NoteMode,
 } from '../lib/exporters';
+import { AssignmentPlanBar } from './AssignmentPlanBar';
 
 interface ExportCenterViewProps {
   room: GradeRoom;
   sheets: ClassSheet[];
   analysis: GradeAnalysis;
+  plans: AssignmentPlan[];
+  activePlanId: AssignmentPlanId;
+  activePlan: AssignmentPlan | null;
+  defaultNextClassCount: number;
+  defaultMaxStudentsPerClass: number;
+  onSelectPlan: (planId: AssignmentPlanId) => void;
+  onRequestCreatePlan: () => void;
+  onRequestEditPlan: (plan: AssignmentPlan) => void;
+  onRequestDeletePlan: (plan: AssignmentPlan) => void;
   onNotify: (msg: string) => void;
   onGoToTab: (tab: WorkspaceTab) => void;
 }
@@ -69,21 +87,39 @@ const STORAGE_KEY_EXPORT_COLUMNS = 'sindong_export_columns_v1';
 const STORAGE_KEY_EXPORT_ALIGN = 'sindong_export_column_align_v1';
 const STORAGE_KEY_SUBFORM_META = 'sindong_export_subform_meta_v1';
 const STORAGE_KEY_EXPORT_FORM_ORDER = 'sindong_export_form_order_v1';
+const STORAGE_KEY_EXPORT_FORM_LABELS = 'sindong_export_form_labels_v1';
 
-const FORM_SPECS: {
-  id: ExportFormType;
-  label: string;
-}[] = [
-  { id: 'form2', label: '배정참고자료' },
-  { id: 'form3', label: '학급편성 집계표' },
-  { id: 'form4', label: '신학년도 편성 명단' },
-  { id: 'roster', label: '학생명부' },
-  { id: 'subForm2', label: '학급편성명단(남/여)' },
-  { id: 'subForm3', label: '학급편성 인원 현황' },
-  { id: 'subForm4', label: '반별 배정현황' },
+const DEFAULT_FORM_ORDER: ExportFormType[] = [
+  'form2',
+  'form3',
+  'form4',
+  'roster',
+  'subForm2',
+  'subForm3',
+  'subForm4',
 ];
 
-const DEFAULT_FORM_ORDER: ExportFormType[] = FORM_SPECS.map((f) => f.id);
+function loadSavedFormLabels(): ExportFormLabelConfig {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_EXPORT_FORM_LABELS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: ExportFormLabelConfig = {};
+    for (const id of DEFAULT_FORM_ORDER) {
+      const val = parsed[id];
+      if (typeof val === 'string') {
+        const clean = val.replace(/\s+/g, ' ').trim().slice(0, 30);
+        if (clean.length > 0 && clean !== DEFAULT_EXPORT_FORM_LABELS[id]) {
+          result[id] = clean;
+        }
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
 
 function loadSavedFormOrder(): ExportFormType[] {
   try {
@@ -172,6 +208,15 @@ export function ExportCenterView({
   room,
   sheets,
   analysis,
+  plans,
+  activePlanId,
+  activePlan,
+  defaultNextClassCount,
+  defaultMaxStudentsPerClass,
+  onSelectPlan,
+  onRequestCreatePlan,
+  onRequestEditPlan,
+  onRequestDeletePlan,
   onNotify,
   onGoToTab,
 }: ExportCenterViewProps) {
@@ -182,6 +227,7 @@ export function ExportCenterView({
   const [subForm2SearchQuery, setSubForm2SearchQuery] = useState<string>('');
   const [subForm2NoteMode, setSubForm2NoteMode] = useState<SubForm2NoteMode>('all');
   const [subFormExcludeTransferOut, setSubFormExcludeTransferOut] = useState<boolean>(false);
+  const [subFormTransferInParens, setSubFormTransferInParens] = useState<boolean>(true);
   const [subForm4ShowGenderRows, setSubForm4ShowGenderRows] = useState<boolean>(true);
   const [subFormAuthorName, setSubFormAuthorName] = useState<string>(
     () => loadSavedSubFormMeta().authorName,
@@ -193,8 +239,15 @@ export function ExportCenterView({
   const [customColumns, setCustomColumns] = useState<ExportColumnConfig>(loadSavedColumnConfig);
   const [customAlignments, setCustomAlignments] =
     useState<ExportColumnAlignConfig>(loadSavedAlignConfig);
+  const [customFormLabels, setCustomFormLabels] =
+    useState<ExportFormLabelConfig>(loadSavedFormLabels);
   const [formOrder, setFormOrder] = useState<ExportFormType[]>(loadSavedFormOrder);
   const [formReorderMode, setFormReorderMode] = useState(false);
+  const [formRenameMode, setFormRenameMode] = useState(false);
+  const [renameDrafts, setRenameDrafts] = useState<Record<ExportFormType, string>>(() =>
+    resolveExportFormLabels(loadSavedFormLabels()),
+  );
+  const renameInputRefs = useRef<Partial<Record<ExportFormType, HTMLInputElement | null>>>({});
   const [moveSourceFormId, setMoveSourceFormId] = useState<ExportFormType | null>(null);
   const [draggingFormId, setDraggingFormId] = useState<ExportFormType | null>(null);
   const [dragOverFormId, setDragOverFormId] = useState<ExportFormType | null>(null);
@@ -259,23 +312,130 @@ export function ExportCenterView({
     }
   }, [formOrder]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY_EXPORT_FORM_LABELS,
+        JSON.stringify(customFormLabels),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [customFormLabels]);
+
   // Clear column selection when switching forms
   useEffect(() => {
     setSelectedColumnId(null);
   }, [activeForm]);
 
+  const resolvedFormLabels = useMemo(
+    () => resolveExportFormLabels(customFormLabels),
+    [customFormLabels],
+  );
+
   const orderedFormSpecs = useMemo(
     () =>
-      formOrder
-        .map((id) => FORM_SPECS.find((spec) => spec.id === id))
-        .filter((spec): spec is { id: ExportFormType; label: string } => Boolean(spec)),
-    [formOrder],
+      formOrder.map((id) => ({
+        id,
+        label: resolvedFormLabels[id],
+      })),
+    [formOrder, resolvedFormLabels],
   );
 
   const isFormOrderModified = useMemo(
     () => formOrder.some((id, idx) => id !== DEFAULT_FORM_ORDER[idx]),
     [formOrder],
   );
+
+  const isFormLabelsModified = useMemo(
+    () =>
+      DEFAULT_FORM_ORDER.some(
+        (id) => resolvedFormLabels[id] !== DEFAULT_EXPORT_FORM_LABELS[id],
+      ),
+    [resolvedFormLabels],
+  );
+
+  const focusRenameInput = (id: ExportFormType) => {
+    window.requestAnimationFrame(() => {
+      const el = renameInputRefs.current[id];
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    });
+  };
+
+  const openRenameMode = (targetId?: ExportFormType) => {
+    setFormReorderMode(false);
+    setMoveSourceFormId(null);
+    setRenameDrafts(resolveExportFormLabels(customFormLabels));
+    setFormRenameMode(true);
+    if (targetId) {
+      setActiveForm(targetId);
+      focusRenameInput(targetId);
+    }
+  };
+
+  const commitSingleFormLabel = (id: ExportFormType, rawValue: string) => {
+    const clean = rawValue.replace(/\s+/g, ' ').trim().slice(0, 30);
+    const finalLabel = clean || DEFAULT_EXPORT_FORM_LABELS[id];
+    setRenameDrafts((prev) => ({
+      ...prev,
+      [id]: finalLabel,
+    }));
+    setCustomFormLabels((prev) => {
+      const next = { ...prev };
+      if (finalLabel === DEFAULT_EXPORT_FORM_LABELS[id]) {
+        delete next[id];
+      } else {
+        next[id] = finalLabel;
+      }
+      return next;
+    });
+  };
+
+  const handleRenameInputChange = (id: ExportFormType, rawValue: string) => {
+    const bounded = rawValue.slice(0, 30);
+    setRenameDrafts((prev) => ({
+      ...prev,
+      [id]: bounded,
+    }));
+    const clean = bounded.replace(/\s+/g, ' ').trim();
+    if (clean.length > 0) {
+      setCustomFormLabels((prev) => {
+        const next = { ...prev };
+        if (clean === DEFAULT_EXPORT_FORM_LABELS[id]) {
+          delete next[id];
+        } else {
+          next[id] = clean;
+        }
+        return next;
+      });
+    }
+  };
+
+  const handleResetSingleFormLabel = (id: ExportFormType) => {
+    const def = DEFAULT_EXPORT_FORM_LABELS[id];
+    setRenameDrafts((prev) => ({ ...prev, [id]: def }));
+    setCustomFormLabels((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handleResetAllFormLabels = () => {
+    setCustomFormLabels({});
+    setRenameDrafts({ ...DEFAULT_EXPORT_FORM_LABELS });
+    onNotify('서류 명칭을 기본값으로 복원했습니다.');
+  };
+
+  const closeRenameMode = () => {
+    for (const id of DEFAULT_FORM_ORDER) {
+      commitSingleFormLabel(id, renameDrafts[id] ?? '');
+    }
+    setFormRenameMode(false);
+  };
 
   const reorderFormIds = (sourceId: ExportFormType, targetId: ExportFormType) => {
     if (sourceId === targetId) return;
@@ -445,7 +605,7 @@ export function ExportCenterView({
     });
     setSelectedColumnId(null);
     onNotify(
-      `${FORM_SPECS.find((f) => f.id === activeForm)?.label} 열 구성을 기본값으로 복원했습니다.`,
+      `${getResolvedFormLabel(activeForm, customFormLabels)} 열 구성을 기본값으로 복원했습니다.`,
     );
   };
 
@@ -457,12 +617,15 @@ export function ExportCenterView({
       subForm2SearchQuery,
       subForm2NoteMode,
       subFormExcludeTransferOut,
+      subFormTransferInParens,
       subForm4ShowGenderRows,
       subFormAuthorName,
       subFormConfirmerName,
       subFormConfirmedClass,
+      customFormLabels,
       customColumns,
       customAlignments,
+      planLabel: activePlan?.label,
     }),
     [
       form4ClassFilter,
@@ -471,12 +634,15 @@ export function ExportCenterView({
       subForm2SearchQuery,
       subForm2NoteMode,
       subFormExcludeTransferOut,
+      subFormTransferInParens,
       subForm4ShowGenderRows,
       subFormAuthorName,
       subFormConfirmerName,
       subFormConfirmedClass,
+      customFormLabels,
       customColumns,
       customAlignments,
+      activePlan?.label,
     ],
   );
 
@@ -528,12 +694,26 @@ export function ExportCenterView({
         room,
         sheets,
         analysis,
-        target === 'all' ? { customColumns, customAlignments, formOrder } : currentExportOptions,
+        target === 'all'
+          ? {
+              subFormExcludeTransferOut,
+              subFormTransferInParens,
+              subForm4ShowGenderRows,
+              subFormAuthorName,
+              subFormConfirmerName,
+              subFormConfirmedClass,
+              customFormLabels,
+              customColumns,
+              customAlignments,
+              formOrder,
+              planLabel: activePlan?.label,
+            }
+          : currentExportOptions,
       );
       onNotify(
         target === 'all'
           ? '통합 엑셀(.xlsx) 파일을 다운로드했습니다.'
-          : `${FORM_SPECS.find((f) => f.id === target)?.label} 엑셀(.xlsx) 파일을 다운로드했습니다.`,
+          : `${getResolvedFormLabel(target, customFormLabels)} 엑셀(.xlsx) 파일을 다운로드했습니다.`,
       );
     } catch (err) {
       onNotify(err instanceof Error ? `엑셀 출력 오류: ${err.message}` : '엑셀 출력에 실패했습니다.');
@@ -547,7 +727,7 @@ export function ExportCenterView({
     try {
       await exportFormToWord(activeForm, room, sheets, analysis, currentExportOptions);
       onNotify(
-        `${FORM_SPECS.find((f) => f.id === activeForm)?.label} 워드(.docx) 문서를 다운로드했습니다.`,
+        `${getResolvedFormLabel(activeForm, customFormLabels)} 워드(.docx) 문서를 다운로드했습니다.`,
       );
     } catch (err) {
       onNotify(err instanceof Error ? `워드 출력 오류: ${err.message}` : '워드 문서 출력에 실패했습니다.');
@@ -560,7 +740,10 @@ export function ExportCenterView({
     window.print();
   };
 
-  const activeSpec = FORM_SPECS.find((f) => f.id === activeForm)!;
+  const activeSpec = {
+    id: activeForm,
+    label: resolvedFormLabels[activeForm],
+  };
 
   const renderInteractiveHeaderCell = (
     col: ExportColumnDef,
@@ -639,6 +822,21 @@ export function ExportCenterView({
         </div>
       </div>
 
+      {/* Multi-Plan Switcher */}
+      <div className="no-print">
+        <AssignmentPlanBar
+          compact
+          plans={plans}
+          activePlanId={activePlanId}
+          defaultNextClassCount={defaultNextClassCount}
+          defaultMaxStudentsPerClass={defaultMaxStudentsPerClass}
+          onSelectPlan={onSelectPlan}
+          onRequestCreate={onRequestCreatePlan}
+          onRequestEdit={onRequestEditPlan}
+          onRequestDelete={onRequestDeletePlan}
+        />
+      </div>
+
       {/* Compact Form Selector + Filter & Collapsible Column Editor Bar */}
       <div className="no-print bg-[var(--color-surface)] p-2.5 rounded-xl border border-[var(--color-border)] space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -700,11 +898,21 @@ export function ExportCenterView({
                       return;
                     }
                     setActiveForm(spec.id);
+                    if (formRenameMode) {
+                      focusRenameInput(spec.id);
+                    }
+                  }}
+                  onDoubleClick={() => {
+                    if (!formReorderMode) {
+                      openRenameMode(spec.id);
+                    }
                   }}
                   title={
                     formReorderMode
                       ? '클릭하여 순서 변경 · 드래그하여 이동'
-                      : '클릭하여 서류 보기 · 드래그하여 순서 변경'
+                      : formRenameMode
+                        ? '클릭하여 아래에서 명칭 수정'
+                        : '클릭하여 서류 보기 · 더블클릭하여 명칭 수정 · 드래그하여 순서 변경'
                   }
                   className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap flex items-center justify-center sm:justify-start gap-1.5 select-none ${
                     isDragging ? 'opacity-45' : ''
@@ -738,16 +946,37 @@ export function ExportCenterView({
                       </span>
                     </>
                   )}
+                  {formRenameMode && selected && <Pencil className="w-3 h-3 shrink-0" />}
                   <span>{spec.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
+                if (formRenameMode) {
+                  closeRenameMode();
+                } else {
+                  openRenameMode(activeForm);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                formRenameMode || isFormLabelsModified
+                  ? 'border-[#0062CC]/40 bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
+                  : 'border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-subtle)] hover:text-[var(--color-text-primary)]'
+              }`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              {formRenameMode ? '명칭 완료' : '명칭 수정'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (formRenameMode) closeRenameMode();
                 setFormReorderMode((v) => !v);
                 setMoveSourceFormId(null);
               }}
@@ -796,13 +1025,98 @@ export function ExportCenterView({
           </div>
         </div>
 
+        {/* Form Tab Label Rename Panel */}
+        {formRenameMode && (
+          <div className="pt-2.5 border-t border-[var(--color-border-subtle)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-[var(--color-text-secondary)]">
+                각 서류 탭과 출력 문서(엑셀 시트·파일명·미리보기)에 표시될 명칭을 직접 수정할 수 있습니다.
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isFormLabelsModified && (
+                  <button
+                    type="button"
+                    onClick={handleResetAllFormLabels}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-subtle)] whitespace-nowrap transition-colors duration-150 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    기본 명칭
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={closeRenameMode}
+                  className="inline-flex items-center h-7 px-2.5 rounded-lg text-xs font-semibold bg-[#0062CC] hover:bg-[#004FA6] text-white whitespace-nowrap transition-colors duration-150 cursor-pointer"
+                >
+                  완료
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {orderedFormSpecs.map((spec, idx) => {
+                const defaultLabel = DEFAULT_EXPORT_FORM_LABELS[spec.id];
+                const isModified = spec.label !== defaultLabel;
+                const isFocusedForm = activeForm === spec.id;
+                return (
+                  <div
+                    key={spec.id}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${
+                      isFocusedForm
+                        ? 'border-[#0062CC]/55 bg-[var(--color-primary-soft)]/40'
+                        : 'border-[var(--color-border)] bg-[var(--color-surface-subtle)]/60'
+                    }`}
+                  >
+                    <span className="font-mono-num text-2xs text-[var(--color-text-muted)] w-3.5 shrink-0 text-center">
+                      {idx + 1}
+                    </span>
+                    <input
+                      ref={(el) => {
+                        renameInputRefs.current[spec.id] = el;
+                      }}
+                      type="text"
+                      maxLength={30}
+                      value={renameDrafts[spec.id] ?? spec.label}
+                      placeholder={defaultLabel}
+                      aria-label={`${defaultLabel} 명칭`}
+                      onFocus={() => setActiveForm(spec.id)}
+                      onChange={(e) => handleRenameInputChange(spec.id, e.target.value)}
+                      onBlur={(e) => commitSingleFormLabel(spec.id, e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          commitSingleFormLabel(spec.id, e.currentTarget.value);
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          closeRenameMode();
+                        }
+                      }}
+                      className="min-w-0 flex-1 h-7 px-2 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#0062CC]/40"
+                    />
+                    {isModified && (
+                      <button
+                        type="button"
+                        onClick={() => handleResetSingleFormLabel(spec.id)}
+                        title={`기본 명칭(${defaultLabel})으로 복원`}
+                        aria-label={`${defaultLabel} 기본 명칭 복원`}
+                        className="p-1 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Form Tab Reorder Helper Bar */}
         {formReorderMode && (
           <div className="pt-2.5 border-t border-[var(--color-border-subtle)] flex flex-wrap items-center justify-between gap-2">
             {moveSourceFormId ? (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="h-7 inline-flex items-center px-2.5 rounded-md bg-[var(--color-primary-soft)] text-xs font-semibold text-[var(--color-primary)] whitespace-nowrap">
-                  선택됨: {FORM_SPECS.find((f) => f.id === moveSourceFormId)?.label}
+                  선택됨: {resolvedFormLabels[moveSourceFormId]}
                 </span>
                 <div className="h-7 inline-flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-0.5">
                   <button
@@ -1103,11 +1417,21 @@ export function ExportCenterView({
                   <label className="h-8 inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] cursor-pointer select-none whitespace-nowrap">
                     <input
                       type="checkbox"
+                      checked={subFormTransferInParens}
+                      onChange={(e) => setSubFormTransferInParens(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[#0062CC]"
+                    />
+                    전출예정 () 괄호 표기 ({analysis.transferredStudents.length}명)
+                  </label>
+
+                  <label className="h-8 inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] cursor-pointer select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
                       checked={subFormExcludeTransferOut}
                       onChange={(e) => setSubFormExcludeTransferOut(e.target.checked)}
                       className="w-3.5 h-3.5 rounded border-[var(--color-border)] accent-[#0062CC]"
                     />
-                    전출예정 학생 제외 ({analysis.transferredStudents.length}명)
+                    본수에서 전출 제외
                   </label>
                 </div>
 
@@ -1278,7 +1602,7 @@ export function ExportCenterView({
         <div className="export-doc-header flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 mb-5">
           <div>
             <div className="export-doc-meta text-xs font-medium text-[#4B5563]">
-              {room.schoolName} · {activeSpec.label}
+              {room.schoolName} · {headerMeta.formBadge}
             </div>
             <h2 className="text-xl font-bold text-[#111827] mt-1">
               {headerMeta.title}
@@ -2006,7 +2330,7 @@ export function ExportCenterView({
                             isSumCol ? 'export-doc-cell-sub' : ''
                           } ${isSelected ? '!bg-blue-50/60 print:!bg-transparent' : ''}`}
                         >
-                          {getSubForm3CellValue(col.id, row)}
+                          {getSubForm3CellValue(col.id, row, subFormTransferInParens)}
                         </td>
                       );
                     })}
@@ -2020,7 +2344,7 @@ export function ExportCenterView({
                         col.align,
                       )} font-bold`}
                     >
-                      {getSubForm3CellValue(col.id, subForm3Data.totalRow)}
+                      {getSubForm3CellValue(col.id, subForm3Data.totalRow, subFormTransferInParens)}
                     </td>
                   ))}
                 </tr>
@@ -2028,11 +2352,12 @@ export function ExportCenterView({
             </table>
 
             <p className="mt-2.5 text-right text-xs text-[#4B5563]">
-              {analysis.transferredStudents.length > 0
-                ? `* 나이스상의 학생수(전출예정 ${analysis.transferredStudents.length}명 ${
-                    subFormExcludeTransferOut ? '제외' : '포함'
-                  })`
-                : '* 나이스상의 학생수(전출예정수)'}
+              {getSubFormTransferFootnote(
+                analysis.transferredStudents.length,
+                subFormTransferInParens,
+                subFormExcludeTransferOut,
+                true,
+              )}
             </p>
           </div>
         )}
@@ -2115,7 +2440,7 @@ export function ExportCenterView({
                                     : ''
                               } ${isSelected ? '!bg-blue-50/60 print:!bg-transparent' : ''}`}
                             >
-                              {getSubForm4CellValue(col.id, block, subRow)}
+                              {getSubForm4CellValue(col.id, block, subRow, subFormTransferInParens)}
                             </td>
                           );
                         })}
@@ -2125,6 +2450,18 @@ export function ExportCenterView({
                 )}
               </tbody>
             </table>
+
+            {(() => {
+              const footnote = getSubFormTransferFootnote(
+                analysis.transferredStudents.length,
+                subFormTransferInParens,
+                subFormExcludeTransferOut,
+                false,
+              );
+              return footnote ? (
+                <p className="mt-2.5 text-right text-xs text-[#4B5563]">{footnote}</p>
+              ) : null;
+            })()}
           </div>
         )}
       </div>

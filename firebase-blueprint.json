@@ -255,6 +255,74 @@
         "role",
         "joinedAt"
       ]
+    },
+    "AssignmentPlan": {
+      "title": "AssignmentPlan",
+      "description": "학급 수 증감 비상상황 대비 다중 편성안(1안/2안/3안) 시나리오 데이터",
+      "type": "object",
+      "properties": {
+        "planId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "enum": ["plan_1", "plan_2", "plan_3"],
+          "description": "비상 편성안 슬롯 ID"
+        },
+        "roomId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "소속 방 ID"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "비상 편성안 이름 (예: 비상 1안 (3학급 감축))"
+        },
+        "nextClassCount": {
+          "type": "integer",
+          "description": "해당 비상안의 신학년도 편성 학급 수 (1~12)"
+        },
+        "maxStudentsPerClass": {
+          "type": "integer",
+          "description": "해당 비상안의 학급당 최대정원 (1~45)"
+        },
+        "assignments": {
+          "type": "object",
+          "description": "학생 ID별 배정반 맵 ({ [studentId]: assignedClass }, 최대 540건)"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "최종 수정자 UID"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "최종 수정자 이름"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "최종 수정 시각 (서버 타임스탬프)"
+        }
+      },
+      "required": [
+        "planId",
+        "roomId",
+        "label",
+        "nextClassCount",
+        "maxStudentsPerClass",
+        "assignments",
+        "updatedBy",
+        "updatedByName",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -269,6 +337,10 @@
     "/rooms/{roomId}/classes/{classId}": {
       "schema": { "$ref": "#/entities/ClassSheet" },
       "description": "반별 학생명부 및 신학년도 반 배정 데이터 (PII 격리, 방 멤버 전용)"
+    },
+    "/rooms/{roomId}/plans/{planId}": {
+      "schema": { "$ref": "#/entities/AssignmentPlan" },
+      "description": "학급 수 변동 비상 편성안(1안/2안/3안) 학급 수·정원·배정반 오버레이 (방 멤버 전용)"
     },
     "/userRooms/{userId}/joined/{roomId}": {
       "schema": { "$ref": "#/entities/UserRoomRef" },
