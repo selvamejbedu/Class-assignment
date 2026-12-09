@@ -541,11 +541,13 @@ export function GradeDashboardView({
       const label =
         c.type === 'homonym'
           ? '동명이인'
-          : c.type === 'twin'
-            ? '쌍둥이'
-            : c.type === 'together'
-              ? '함께분리'
-              : '분리충돌';
+          : c.type === 'similarName'
+            ? '유사'
+            : c.type === 'twin'
+              ? '쌍둥이'
+              : c.type === 'together'
+                ? '함께분리'
+                : '분리충돌';
       c.studentIds.forEach((id) => {
         const entry = map.get(id) || { labels: [], severity: c.severity };
         if (!entry.labels.includes(label)) entry.labels.push(label);
@@ -554,6 +556,16 @@ export function GradeDashboardView({
       });
     });
     return map;
+  }, [analysis.conflicts]);
+
+  const similarConflictIds = useMemo(() => {
+    const set = new Set<string>();
+    analysis.conflicts.forEach((c) => {
+      if (c.type === 'similarName') {
+        c.studentIds.forEach((id) => set.add(id));
+      }
+    });
+    return set;
   }, [analysis.conflicts]);
 
   const errorConflicts = useMemo(
@@ -822,11 +834,13 @@ export function GradeDashboardView({
           ? isTransfer
           : tagFilter === 'homonym'
             ? analysis.homonymNames.has(s.name.trim())
-            : tagFilter === 'conflict'
-              ? conflictStudentMap.has(s.id)
-              : tagFilter === 'together'
-                ? hasTogether
-                : s.considerations.includes(tagFilter);
+            : tagFilter === 'similarName'
+              ? analysis.similarNameIds.has(s.id) || similarConflictIds.has(s.id)
+              : tagFilter === 'conflict'
+                ? conflictStudentMap.has(s.id)
+                : tagFilter === 'together'
+                  ? hasTogether
+                  : s.considerations.includes(tagFilter);
     return matchText && matchTag;
   };
 
@@ -856,6 +870,8 @@ export function GradeDashboardView({
     searchQuery,
     tagFilter,
     analysis.homonymNames,
+    analysis.similarNameIds,
+    similarConflictIds,
     conflictStudentMap,
   ]);
 
@@ -940,6 +956,8 @@ export function GradeDashboardView({
     searchQuery,
     tagFilter,
     analysis.homonymNames,
+    analysis.similarNameIds,
+    similarConflictIds,
     conflictStudentMap,
     analysis.togetherPartnersByStudentId,
   ]);
@@ -2066,6 +2084,7 @@ export function GradeDashboardView({
             <option value="together">함께배정</option>
             <option value="transferred">전출예정</option>
             <option value="homonym">동명이인</option>
+            <option value="similarName">유사 이름</option>
             <option value="conflict">배정 충돌</option>
             {room.considerationTags
               .filter((t) => t !== '전출예정')
@@ -2961,6 +2980,7 @@ export function GradeDashboardView({
                           <option value="together">함께배정</option>
                           <option value="transferred">전출예정</option>
                           <option value="homonym">동명이인</option>
+                          <option value="similarName">유사 이름</option>
                           <option value="conflict">배정 충돌</option>
                           {room.considerationTags
                             .filter((t) => t !== '전출예정')

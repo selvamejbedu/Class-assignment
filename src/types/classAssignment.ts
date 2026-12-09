@@ -157,7 +157,7 @@ export interface AssignmentPlan {
 
 export interface ConflictAlert {
   id: string;
-  type: 'homonym' | 'separation' | 'twin' | 'quota' | 'together';
+  type: 'homonym' | 'similarName' | 'separation' | 'twin' | 'quota' | 'together';
   severity: 'error' | 'warning';
   assignedClass: number;
   title: string;
@@ -201,6 +201,7 @@ export interface GradeAnalysis {
   totalOutOfQuota: number;
   homonymNames: Set<string>;
   homonymGroups: Record<string, StudentRecord[]>;
+  similarNameIds: Set<string>;
   togetherPartnersByStudentId: Record<string, StudentRecord[]>;
   newClasses: NewClassStats[];
   crossTab: CrossTabRow[];

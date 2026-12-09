@@ -473,6 +473,17 @@ export function analyzeGrade(
     }
   });
 
+  // Detect Korean phonetically similar names across entire grade
+  const similarNameIds = new Set<string>();
+  for (let i = 0; i < activeStudents.length; i++) {
+    for (let j = i + 1; j < activeStudents.length; j++) {
+      if (compareKoreanNameSimilarity(activeStudents[i].name, activeStudents[j].name)) {
+        similarNameIds.add(activeStudents[i].id);
+        similarNameIds.add(activeStudents[j].id);
+      }
+    }
+  }
+
   // Resolve bidirectional connected components for 함께배정 students
   const { togetherPartnersByStudentId, components: togetherComponents } = buildTogetherComponents(
     activeStudents,
@@ -715,6 +726,34 @@ export function analyzeGrade(
         }
       }
     }
+
+    // 5. Similar Korean name check in the same new class (skip intentional 함께배정 partners)
+    const seenSimilarPairs = new Set<string>();
+    for (let i = 0; i < nc.students.length; i++) {
+      for (let j = i + 1; j < nc.students.length; j++) {
+        const a = nc.students[i];
+        const b = nc.students[j];
+        const pairKey = [a.id, b.id].sort().join('_');
+        if (seenSimilarPairs.has(pairKey)) continue;
+        const isIntentionalTogether = (togetherPartnersByStudentId[a.id] ?? []).some(
+          (p) => p.id === b.id,
+        );
+        if (isIntentionalTogether) continue;
+        const sim = compareKoreanNameSimilarity(a.name, b.name);
+        if (sim) {
+          seenSimilarPairs.add(pairKey);
+          conflicts.push({
+            id: `similar_${nc.classNumber}_${pairKey}`,
+            type: 'similarName',
+            severity: 'warning',
+            assignedClass: nc.classNumber,
+            title: `${newClassName} 유사 이름 주의 (${sim.reason})`,
+            detail: `${a.currentClass}반 ${a.name} ↔ ${b.currentClass}반 ${b.name}`,
+            studentIds: [a.id, b.id],
+          });
+        }
+      }
+    }
   }
 
   return {
@@ -728,6 +767,7 @@ export function analyzeGrade(
     totalOutOfQuota: activeStudents.filter((s) => s.isOutOfQuota).length,
     homonymNames,
     homonymGroups,
+    similarNameIds,
     togetherPartnersByStudentId,
     newClasses,
     crossTab,
@@ -876,9 +916,272 @@ export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: str
   return candidateName === target;
 }
 
+const HANGUL_START = 0xac00;
+const HANGUL_END = 0xd7a3;
+
+const CHOSEONG_LIST = [
+  'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ',
+  'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ',
+] as const;
+
+const JUNGSEONG_LIST = [
+  'ㅏ', 'ㅐ', 'ㅑ', 'ㅒ', 'ㅓ', 'ㅔ', 'ㅕ', 'ㅖ', 'ㅗ', 'ㅘ',
+  'ㅙ', 'ㅚ', 'ㅛ', 'ㅜ', 'ㅝ', 'ㅞ', 'ㅟ', 'ㅠ', 'ㅡ', 'ㅢ', 'ㅣ',
+] as const;
+
+const JONGSEONG_LIST = [
+  '', 'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ',
+  'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ', 'ㄿ', 'ㅀ', 'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ',
+  'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ',
+] as const;
+
+const COMPOUND_SURNAMES = [
+  '남궁', '황보', '제갈', '선우', '사공', '서문', '독고', '동방',
+] as const;
+
+const VOWEL_MERGER_MAP: Record<string, string> = {
+  ㅔ: 'ㅐ',
+  ㅖ: 'ㅒ',
+  ㅞ: 'ㅙ',
+  ㅚ: 'ㅙ',
+};
+
+const SEVEN_CODA_MAP: Record<string, string> = {
+  ㄲ: 'ㄱ',
+  ㅋ: 'ㄱ',
+  ㄳ: 'ㄱ',
+  ㄺ: 'ㄱ',
+  ㄵ: 'ㄴ',
+  ㄶ: 'ㄴ',
+  ㅌ: 'ㄷ',
+  ㅅ: 'ㄷ',
+  ㅆ: 'ㄷ',
+  ㅈ: 'ㄷ',
+  ㅊ: 'ㄷ',
+  ㅎ: 'ㄷ',
+  ㄾ: 'ㄷ',
+  ㄼ: 'ㄹ',
+  ㄽ: 'ㄹ',
+  ㄿ: 'ㄹ',
+  ㅀ: 'ㄹ',
+  ㄻ: 'ㅁ',
+  ㅍ: 'ㅂ',
+  ㅄ: 'ㅂ',
+};
+
+const CHO_CONFUSION_PAIRS = new Set([
+  'ㅈ|ㅅ', 'ㅅ|ㅈ',
+  'ㅈ|ㅊ', 'ㅊ|ㅈ',
+  'ㅅ|ㅊ', 'ㅊ|ㅅ',
+  'ㅇ|ㅎ', 'ㅎ|ㅇ',
+  'ㄱ|ㅋ', 'ㅋ|ㄱ',
+  'ㄱ|ㄲ', 'ㄲ|ㄱ',
+  'ㄷ|ㅌ', 'ㅌ|ㄷ',
+  'ㅂ|ㅍ', 'ㅍ|ㅂ',
+]);
+
+const JUNG_CONFUSION_PAIRS = new Set([
+  'ㅗ|ㅜ', 'ㅜ|ㅗ',
+  'ㅜ|ㅠ', 'ㅠ|ㅜ',
+  'ㅗ|ㅛ', 'ㅛ|ㅗ',
+  'ㅓ|ㅕ', 'ㅕ|ㅓ',
+  'ㅏ|ㅑ', 'ㅑ|ㅏ',
+  'ㅕ|ㅠ', 'ㅠ|ㅕ',
+  'ㅡ|ㅣ', 'ㅣ|ㅡ',
+  'ㅐ|ㅒ', 'ㅒ|ㅐ',
+]);
+
+const JONG_CONFUSION_PAIRS = new Set([
+  'ㄴ|ㄹ', 'ㄹ|ㄴ',
+  'ㄴ|ㅇ', 'ㅇ|ㄴ',
+  'ㅁ|ㄴ', 'ㄴ|ㅁ',
+]);
+
+const FINAL_JONG_PRESENCE_ALLOWED = new Set(['ㄴ', 'ㄹ', 'ㅇ']);
+
+export interface PhoneticSyllable {
+  cho: string;
+  jung: string;
+  jong: string;
+}
+
+function isPureHangul(text: string): boolean {
+  if (!text) return false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < HANGUL_START || code > HANGUL_END) return false;
+  }
+  return true;
+}
+
+export function extractGivenName(fullName: string): string {
+  const compact = (fullName ?? '').replace(/\s+/g, '');
+  if (!compact) return '';
+  if (
+    compact.length === 4 &&
+    COMPOUND_SURNAMES.some((surname) => compact.startsWith(surname))
+  ) {
+    return compact.slice(2);
+  }
+  if (compact.length >= 3) {
+    return compact.slice(1);
+  }
+  return compact;
+}
+
+export function normalizeKoreanPhonetic(text: string): PhoneticSyllable[] {
+  const syllables: PhoneticSyllable[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < HANGUL_START || code > HANGUL_END) continue;
+    const offset = code - HANGUL_START;
+    const choIdx = Math.floor(offset / 588);
+    const jungIdx = Math.floor((offset % 588) / 28);
+    const jongIdx = offset % 28;
+    const rawJung = JUNGSEONG_LIST[jungIdx];
+    syllables.push({
+      cho: CHOSEONG_LIST[choIdx],
+      jung: VOWEL_MERGER_MAP[rawJung] ?? rawJung,
+      jong: JONGSEONG_LIST[jongIdx],
+    });
+  }
+
+  // 1. Liaison (연음): non-'ㅇ' coda before 'ㅇ' onset moves to next onset ('ㅎ' coda drops)
+  for (let i = 0; i < syllables.length - 1; i++) {
+    const curr = syllables[i];
+    const next = syllables[i + 1];
+    if (curr.jong !== '' && curr.jong !== 'ㅇ' && next.cho === 'ㅇ') {
+      if (curr.jong === 'ㅎ') {
+        curr.jong = '';
+      } else {
+        next.cho = curr.jong;
+        curr.jong = '';
+      }
+    }
+  }
+
+  // 2. 7-jongseong neutralization (7종성 대표음 중화)
+  for (let i = 0; i < syllables.length; i++) {
+    const jong = syllables[i].jong;
+    if (jong && SEVEN_CODA_MAP[jong]) {
+      syllables[i].jong = SEVEN_CODA_MAP[jong];
+    }
+  }
+
+  // 3. Basic liquidization (유음화): ㄴ+ㄹ / ㄹ+ㄴ -> ㄹ+ㄹ
+  for (let i = 0; i < syllables.length - 1; i++) {
+    const curr = syllables[i];
+    const next = syllables[i + 1];
+    if (
+      (curr.jong === 'ㄴ' && next.cho === 'ㄹ') ||
+      (curr.jong === 'ㄹ' && next.cho === 'ㄴ')
+    ) {
+      curr.jong = 'ㄹ';
+      next.cho = 'ㄹ';
+    }
+  }
+
+  return syllables;
+}
+
+const phoneticCache = new Map<string, { given: string; norm: PhoneticSyllable[]; key: string }>();
+
+function getNamePhoneticProfile(compactHangulName: string): {
+  given: string;
+  norm: PhoneticSyllable[];
+  key: string;
+} {
+  const cached = phoneticCache.get(compactHangulName);
+  if (cached) return cached;
+  const given = extractGivenName(compactHangulName);
+  const norm = normalizeKoreanPhonetic(given);
+  const key = norm.map((s) => `${s.cho}|${s.jung}|${s.jong}`).join('/');
+  const profile = { given, norm, key };
+  if (phoneticCache.size > 4000) phoneticCache.clear();
+  phoneticCache.set(compactHangulName, profile);
+  return profile;
+}
+
+export function compareKoreanNameSimilarity(
+  nameA: string,
+  nameB: string,
+): { level: 'exact' | 'near'; reason: string } | null {
+  const trimmedA = (nameA ?? '').trim();
+  const trimmedB = (nameB ?? '').trim();
+  if (!trimmedA || !trimmedB || trimmedA === trimmedB) return null;
+
+  const compactA = trimmedA.replace(/\s+/g, '');
+  const compactB = trimmedB.replace(/\s+/g, '');
+  if (compactA.length < 2 || compactB.length < 2) return null;
+  if (!isPureHangul(compactA) || !isPureHangul(compactB)) return null;
+
+  const profA = getNamePhoneticProfile(compactA);
+  const profB = getNamePhoneticProfile(compactB);
+
+  // Level 1: exact same given name or identical phonetic pronunciation
+  if (profA.given === profB.given) {
+    return { level: 'exact', reason: '성만 다른 동명' };
+  }
+  if (profA.key === profB.key && profA.norm.length >= 2) {
+    return { level: 'exact', reason: '동일 발음' };
+  }
+
+  // Level 2: same syllable count (>= 2) and exactly 1 confusable jamo difference
+  if (profA.norm.length < 2 || profA.norm.length !== profB.norm.length) {
+    return null;
+  }
+
+  let diffCount = 0;
+  const len = profA.norm.length;
+  for (let i = 0; i < len; i++) {
+    const a = profA.norm[i];
+    const b = profB.norm[i];
+
+    if (a.cho !== b.cho) {
+      if (!CHO_CONFUSION_PAIRS.has(`${a.cho}|${b.cho}`)) return null;
+      diffCount++;
+      if (diffCount > 1) return null;
+    }
+
+    if (a.jung !== b.jung) {
+      if (!JUNG_CONFUSION_PAIRS.has(`${a.jung}|${b.jung}`)) return null;
+      diffCount++;
+      if (diffCount > 1) return null;
+    }
+
+    if (a.jong !== b.jong) {
+      const isPairMatch = JONG_CONFUSION_PAIRS.has(`${a.jong}|${b.jong}`);
+      const isLastPresenceMatch =
+        i === len - 1 &&
+        ((a.jong === '' && FINAL_JONG_PRESENCE_ALLOWED.has(b.jong)) ||
+          (b.jong === '' && FINAL_JONG_PRESENCE_ALLOWED.has(a.jong)));
+      if (!isPairMatch && !isLastPresenceMatch) return null;
+      diffCount++;
+      if (diffCount > 1) return null;
+    }
+  }
+
+  return diffCount === 1 ? { level: 'near', reason: '유사 발음' } : null;
+}
+
+function buildExactSimilarIdSet(students: StudentRecord[]): Set<string> {
+  const exactIds = new Set<string>();
+  for (let i = 0; i < students.length; i++) {
+    for (let j = i + 1; j < students.length; j++) {
+      const sim = compareKoreanNameSimilarity(students[i].name, students[j].name);
+      if (sim?.level === 'exact') {
+        exactIds.add(students[i].id);
+        exactIds.add(students[j].id);
+      }
+    }
+  }
+  return exactIds;
+}
+
 function computeStudentPriorityScore(
   s: StudentRecord,
   nameCounts: Record<string, number>,
+  exactSimilarIds?: Set<string>,
 ): number {
   let score = 0;
   if (s.considerations.includes('특수학급')) score += 100;
@@ -886,6 +1189,7 @@ function computeStudentPriorityScore(
   if (s.separationTargets.length > 0) score += 70 + s.separationTargets.length * 10;
   if ((s.togetherTargets?.length ?? 0) > 0) score += 75;
   if ((nameCounts[s.name.trim()] || 0) > 1) score += 60;
+  if (exactSimilarIds?.has(s.id)) score += 35;
   if (s.considerations.includes('폭력성') || s.considerations.includes('생활지도')) score += 45;
   if (s.considerations.includes('학부모')) score += 35;
   if (isTransferStudent(s)) score += 30;
@@ -896,15 +1200,54 @@ function computeStudentPriorityScore(
 function computeUnitPriority(
   unit: StudentRecord[],
   nameCounts: Record<string, number>,
+  exactSimilarIds?: Set<string>,
 ): number {
-  const maxP = Math.max(...unit.map((s) => computeStudentPriorityScore(s, nameCounts)));
+  const maxP = Math.max(
+    ...unit.map((s) => computeStudentPriorityScore(s, nameCounts, exactSimilarIds)),
+  );
   return maxP + (unit.length > 1 ? 90 + unit.length * 15 : 0);
+}
+
+/**
+ * Sorts units in descending priority order while shuffling units that share an
+ * equal or near-equal (±5) priority score using a fresh random key.
+ */
+function sortUnitsWithRandomTieBreak(
+  units: StudentRecord[][],
+  nameCounts: Record<string, number>,
+  exactSimilarIds: Set<string>,
+): StudentRecord[][] {
+  const decorated = units.map((unit) => ({
+    unit,
+    priority: computeUnitPriority(unit, nameCounts, exactSimilarIds),
+    rand: Math.random(),
+  }));
+
+  decorated.sort((a, b) => b.priority - a.priority || a.rand - b.rand);
+
+  const result: StudentRecord[][] = [];
+  let i = 0;
+  while (i < decorated.length) {
+    const bandAnchor = decorated[i].priority;
+    let j = i + 1;
+    while (j < decorated.length && bandAnchor - decorated[j].priority <= 5) {
+      j++;
+    }
+    const band = decorated.slice(i, j).sort((a, b) => a.rand - b.rand);
+    for (const item of band) {
+      result.push(item.unit);
+    }
+    i = j;
+  }
+
+  return result;
 }
 
 function evaluateUnitPlacementCost(
   unit: StudentRecord[],
   existingMembers: StudentRecord[],
   maxStudentsPerClass: number,
+  togetherPartnersByStudentId?: Record<string, StudentRecord[]>,
 ): number {
   const unitIds = new Set(unit.map((s) => s.id));
   const simMembers = [...existingMembers];
@@ -912,6 +1255,9 @@ function evaluateUnitPlacementCost(
 
   for (const s of unit) {
     const quotaMembers = simMembers.filter((m) => !m.isOutOfQuota).length;
+    const partnerIds = new Set(
+      (togetherPartnersByStudentId?.[s.id] ?? []).map((p) => p.id),
+    );
 
     // Hard penalties
     if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
@@ -936,6 +1282,7 @@ function evaluateUnitPlacementCost(
       const hasLikelyTwin = simMembers.some(
         (m) =>
           !unitIds.has(m.id) &&
+          !partnerIds.has(m.id) &&
           m.considerations.includes('쌍둥이') &&
           ((m.name.trim().charAt(0) !== '' && m.name.trim().charAt(0) === s.name.trim().charAt(0)) ||
             (s.cohabitingStudent && s.cohabitingStudent.includes(m.name.trim())) ||
@@ -943,6 +1290,15 @@ function evaluateUnitPlacementCost(
       );
       if (hasLikelyTwin) {
         cost += 12000;
+      }
+    }
+
+    // Phonetic similar name dispersion (skip members of the same together unit)
+    for (const m of simMembers) {
+      if (unitIds.has(m.id) || partnerIds.has(m.id)) continue;
+      const sim = compareKoreanNameSimilarity(s.name, m.name);
+      if (sim) {
+        cost += sim.level === 'exact' ? 6000 : 1800;
       }
     }
 
@@ -978,12 +1334,46 @@ function evaluateUnitPlacementCost(
   return cost;
 }
 
+function pickBalancedTargetClass(
+  unit: StudentRecord[],
+  buckets: StudentRecord[][],
+  nextClassCount: number,
+  maxStudentsPerClass: number,
+  togetherPartnersByStudentId: Record<string, StudentRecord[]>,
+  fallbackIdx: number,
+): number {
+  const costs = new Array<number>(nextClassCount);
+  let minCost = Number.POSITIVE_INFINITY;
+
+  for (let c = 0; c < nextClassCount; c++) {
+    const cost = evaluateUnitPlacementCost(
+      unit,
+      buckets[c],
+      maxStudentsPerClass,
+      togetherPartnersByStudentId,
+    );
+    costs[c] = cost;
+    if (cost < minCost) minCost = cost;
+  }
+
+  const tolerance = minCost >= 10000 ? 0 : 18;
+  const candidates: number[] = [];
+  for (let c = 0; c < nextClassCount; c++) {
+    if (costs[c] <= minCost + tolerance) {
+      candidates.push(c);
+    }
+  }
+
+  if (candidates.length === 0) return fallbackIdx % nextClassCount;
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
 /**
  * Automatic Balanced Class Assignment Algorithm
  * Balances:
  * 1. Total headcount & max quota
  * 2. Male/Female ratio per class
- * 3. Zero same-class homonyms
+ * 3. Zero same-class homonyms & Korean phonetic similar-name dispersion
  * 4. Zero same-class separation/twin targets
  * 5. Always assigns connected 함께배정 groups into the same class
  * 6. Even distribution of consideration tags (특수학급, 다문화, 기초학습부진, 생활지도 등) & original classes
@@ -1012,34 +1402,29 @@ export function autoAssignClasses(
     if (nameCounts[clean] > 1) homonymNames.add(clean);
   });
 
-  const { components: units } = buildTogetherComponents(allStudents, homonymNames);
+  const exactSimilarIds = buildExactSimilarIdSet(allStudents);
+  const { components: rawUnits, togetherPartnersByStudentId } = buildTogetherComponents(
+    allStudents,
+    homonymNames,
+  );
 
-  units.sort((a, b) => {
-    const diff = computeUnitPriority(b, nameCounts) - computeUnitPriority(a, nameCounts);
-    if (diff !== 0) return diff;
-    return a[0].name.localeCompare(b[0].name, 'ko');
-  });
-
+  const units = sortUnitsWithRandomTieBreak(rawUnits, nameCounts, exactSimilarIds);
   const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
 
   for (let unitIdx = 0; unitIdx < units.length; unitIdx++) {
     const unit = units[unitIdx];
-    let bestClassIdx = unitIdx % nextClassCount;
-    let bestCost = Number.POSITIVE_INFINITY;
-
-    for (let step = 0; step < nextClassCount; step++) {
-      // Rotate tie-breaking start class so equal-cost units distribute evenly
-      const c = (step + unitIdx) % nextClassCount;
-      const cost = evaluateUnitPlacementCost(unit, buckets[c], maxStudentsPerClass);
-      if (cost < bestCost) {
-        bestCost = cost;
-        bestClassIdx = c;
-      }
-    }
+    const chosenClassIdx = pickBalancedTargetClass(
+      unit,
+      buckets,
+      nextClassCount,
+      maxStudentsPerClass,
+      togetherPartnersByStudentId,
+      unitIdx,
+    );
 
     for (const student of unit) {
-      student.assignedClass = bestClassIdx + 1;
-      buckets[bestClassIdx].push(student);
+      student.assignedClass = chosenClassIdx + 1;
+      buckets[chosenClassIdx].push(student);
     }
   }
 
@@ -1084,6 +1469,7 @@ export function autoAssignSingleClass(
     if (nameCounts[clean] > 1) homonymNames.add(clean);
   });
 
+  const exactSimilarIds = buildExactSimilarIdSet(allStudents);
   const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
   for (const s of allStudents) {
     if (s.assignedClass >= 1 && s.assignedClass <= nextClassCount) {
@@ -1091,10 +1477,13 @@ export function autoAssignSingleClass(
     }
   }
 
-  const { components } = buildTogetherComponents(allStudents, homonymNames);
+  const { components, togetherPartnersByStudentId } = buildTogetherComponents(
+    allStudents,
+    homonymNames,
+  );
 
   // Only process units that have at least one unassigned student in targetClassNumber
-  const unitsToAssign: StudentRecord[][] = [];
+  const rawUnitsToAssign: StudentRecord[][] = [];
   for (const comp of components) {
     const hasTargetUnassigned = comp.some(
       (s) =>
@@ -1118,33 +1507,30 @@ export function autoAssignSingleClass(
         buckets[targetAssigned - 1].push(member);
       }
     } else if (unassignedMembers.length > 0) {
-      unitsToAssign.push(unassignedMembers);
+      rawUnitsToAssign.push(unassignedMembers);
     }
   }
 
-  unitsToAssign.sort((a, b) => {
-    const diff = computeUnitPriority(b, nameCounts) - computeUnitPriority(a, nameCounts);
-    if (diff !== 0) return diff;
-    return a[0].name.localeCompare(b[0].name, 'ko');
-  });
+  const unitsToAssign = sortUnitsWithRandomTieBreak(
+    rawUnitsToAssign,
+    nameCounts,
+    exactSimilarIds,
+  );
 
   for (let unitIdx = 0; unitIdx < unitsToAssign.length; unitIdx++) {
     const unit = unitsToAssign[unitIdx];
-    let bestClassIdx = unitIdx % nextClassCount;
-    let bestCost = Number.POSITIVE_INFINITY;
-
-    for (let step = 0; step < nextClassCount; step++) {
-      const c = (step + unitIdx) % nextClassCount;
-      const cost = evaluateUnitPlacementCost(unit, buckets[c], maxStudentsPerClass);
-      if (cost < bestCost) {
-        bestCost = cost;
-        bestClassIdx = c;
-      }
-    }
+    const chosenClassIdx = pickBalancedTargetClass(
+      unit,
+      buckets,
+      nextClassCount,
+      maxStudentsPerClass,
+      togetherPartnersByStudentId,
+      unitIdx,
+    );
 
     for (const student of unit) {
-      student.assignedClass = bestClassIdx + 1;
-      buckets[bestClassIdx].push(student);
+      student.assignedClass = chosenClassIdx + 1;
+      buckets[chosenClassIdx].push(student);
     }
   }
 
