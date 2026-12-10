@@ -41,7 +41,7 @@ import {
   parsePastedStudents,
   parseUploadedExcelFile,
 } from '../lib/assignmentEngine';
-import { saveClassSheet } from '../lib/roomService';
+import { batchSaveAllClassSheets, saveClassSheet } from '../lib/roomService';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface ClassInputViewProps {
@@ -64,6 +64,7 @@ interface ClassInputViewProps {
   ) => Promise<void>;
   onNotify: (msg: string) => void;
   onGoToDashboard: (targetSubTab?: 'board' | 'originTable') => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const STATUS_LABEL: Record<ClassStatus, string> = {
@@ -130,6 +131,7 @@ export function ClassInputView({
   onSavePlanAssignments,
   onNotify,
   onGoToDashboard,
+  onDirtyChange,
 }: ClassInputViewProps) {
   const activeSheet = useMemo(
     () => sheets.find((s) => s.classNumber === selectedClass),
@@ -144,11 +146,26 @@ export function ClassInputView({
   const [draftTeacher, setDraftTeacher] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [planDraftAssignments, setPlanDraftAssignments] = useState<Record<string, number>>({});
+  const [partnerDraftAssignments, setPartnerDraftAssignments] = useState<Record<string, number>>({});
   const [isPlanDirty, setIsPlanDirty] = useState(false);
   const [hasRemoteUpdate, setHasRemoteUpdate] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const effectiveIsDirty = isDirty || (Boolean(activePlan) && isPlanDirty);
+  const hasPartnerUpdates = Object.keys(partnerDraftAssignments).length > 0;
+  const effectiveIsDirty = isDirty || hasPartnerUpdates || (Boolean(activePlan) && isPlanDirty);
+
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(effectiveIsDirty);
+  }, [effectiveIsDirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+    };
+  }, []);
 
   // Raw draft text map so clearing digits doesn't fight the cursor
   const [numTextById, setNumTextById] = useState<Record<string, string>>({});
@@ -209,6 +226,7 @@ export function ClassInputView({
   }, [activePlan]);
 
   const syncPlanFromActive = (studentsSource: StudentRecord[], plan: AssignmentPlan | null) => {
+    setPartnerDraftAssignments({});
     if (!plan) {
       setPlanDraftAssignments({});
       setIsPlanDirty(false);
@@ -236,6 +254,7 @@ export function ClassInputView({
     setNumTextById({});
     setHighlightedEmptyIds(new Set());
     setIsDirty(false);
+    setPartnerDraftAssignments({});
     setHasRemoteUpdate(false);
     setEditingTagStudentId(null);
     setEditingRelation(null);
@@ -268,6 +287,14 @@ export function ClassInputView({
   useEffect(() => {
     const targetPlanKey = `${room.roomId}:${selectedClass}:${activePlan?.planId ?? 'default'}`;
     if (loadedPlanKeyRef.current !== targetPlanKey) {
+      const prevParts = loadedPlanKeyRef.current.split(':');
+      const sameRoomAndClass =
+        prevParts.length >= 3 &&
+        prevParts[0] === room.roomId &&
+        prevParts[1] === String(selectedClass);
+      if (sameRoomAndClass && isPlanDirty) {
+        onNotify('다른 편성안으로 전환되어 저장되지 않은 배정반 변경사항이 초기화되었습니다.');
+      }
       syncPlanFromActive(draftStudents.length > 0 ? draftStudents : activeSheet?.students ?? [], activePlan);
       return;
     }
@@ -312,7 +339,9 @@ export function ClassInputView({
   }, [moreMenuOpen]);
 
   const pastePreview = useMemo(() => {
-    if (!pasteText.trim()) return { students: [], cleanedLineBreaks: 0 };
+    if (!pasteText.trim()) {
+      return { students: [], cleanedLineBreaks: 0, hasGenderColumn: false };
+    }
     return parsePastedStudents(
       pasteText,
       selectedClass,
@@ -463,17 +492,17 @@ export function ClassInputView({
         const currentTargets = s[targetField] ?? [];
         const oppositeTargets = s[oppositeField] ?? [];
         const alreadyMatches = currentTargets.some((t) =>
-          matchesSeparationTarget(candidate, t),
+          matchesSeparationTarget(candidate, t, allGradePickerStudents),
         );
         if (alreadyMatches) {
           return {
             ...s,
             [targetField]: currentTargets.filter(
-              (t) => !matchesSeparationTarget(candidate, t),
+              (t) => !matchesSeparationTarget(candidate, t, allGradePickerStudents),
             ),
           };
         }
-        if (oppositeTargets.some((t) => matchesSeparationTarget(candidate, t))) {
+        if (oppositeTargets.some((t) => matchesSeparationTarget(candidate, t, allGradePickerStudents))) {
           conflictOpposite = true;
           return s;
         }
@@ -597,6 +626,7 @@ export function ClassInputView({
     if (!activeSheet) {
       setDraftStudents([]);
       setPlanDraftAssignments({});
+      setPartnerDraftAssignments({});
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setEditingTagStudentId(null);
@@ -634,6 +664,7 @@ export function ClassInputView({
       }
       setDraftStudents([]);
       setPlanDraftAssignments({});
+      setPartnerDraftAssignments({});
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setEditingTagStudentId(null);
@@ -655,6 +686,43 @@ export function ClassInputView({
 
   const handleAutoCleanup = () => {
     const normalized = buildNormalizedDrafts();
+    const renumEntries = normalized.map((s, idx) => ({
+      oldNum: s.studentNumber,
+      newNum: idx + 1,
+      cleanName: cleanCellText(s.name),
+    }));
+    const remapLocalTargets = (targets: string[]): string[] =>
+      targets.map((raw) => {
+        const t = raw.trim();
+        const dashMatch = t.match(/^(\d+)-(\d+)\s+(.+)$/);
+        if (dashMatch && Number(dashMatch[1]) === selectedClass) {
+          const oldNum = Number(dashMatch[2]);
+          const targetName = cleanCellText(dashMatch[3]);
+          const exactMatch = renumEntries.find(
+            (m) => m.oldNum === oldNum && m.cleanName === targetName,
+          );
+          const sameNameMatches = renumEntries.filter((m) => m.cleanName === targetName);
+          const resolved = exactMatch ?? (sameNameMatches.length === 1 ? sameNameMatches[0] : undefined);
+          return resolved
+            ? `${selectedClass}-${resolved.newNum} ${resolved.cleanName}`
+            : t;
+        }
+        const korMatch = t.match(/^(\d+)반\s+(\d+)번\s+(.+)$/);
+        if (korMatch && Number(korMatch[1]) === selectedClass) {
+          const oldNum = Number(korMatch[2]);
+          const targetName = cleanCellText(korMatch[3]);
+          const exactMatch = renumEntries.find(
+            (m) => m.oldNum === oldNum && m.cleanName === targetName,
+          );
+          const sameNameMatches = renumEntries.filter((m) => m.cleanName === targetName);
+          const resolved = exactMatch ?? (sameNameMatches.length === 1 ? sameNameMatches[0] : undefined);
+          return resolved
+            ? `${selectedClass}반 ${resolved.newNum}번 ${resolved.cleanName}`
+            : t;
+        }
+        return t;
+      });
+
     let cleanedCount = 0;
     const next = normalized.map((s, idx) => {
       const cleanName = cleanCellText(s.name);
@@ -695,6 +763,8 @@ export function ClassInputView({
         parentPhone: cleanG1Phone || cleanG2Phone,
         address: [cleanApt, cleanDetail].filter(Boolean).join(' '),
         note: cleanNote,
+        separationTargets: remapLocalTargets(s.separationTargets),
+        togetherTargets: remapLocalTargets(s.togetherTargets ?? []),
       };
     });
     setDraftStudents(next);
@@ -716,7 +786,7 @@ export function ClassInputView({
 
     for (const s of normalized) {
       for (const t of s.togetherTargets ?? []) {
-        const match = normalized.find((o) => o.id !== s.id && matchesSeparationTarget(o, t));
+        const match = normalized.find((o) => o.id !== s.id && matchesSeparationTarget(o, t, normalized));
         if (match) {
           adj.get(s.id)?.add(match.id);
           adj.get(match.id)?.add(s.id);
@@ -834,6 +904,21 @@ export function ClassInputView({
     const updatedSheet = assignedSheets.find((sh) => sh.classNumber === selectedClass);
     if (!updatedSheet) return;
 
+    const partnerUpdates: Record<string, number> = {};
+    for (const nextSh of assignedSheets) {
+      if (nextSh.classNumber === selectedClass) continue;
+      const prevSh = syntheticSheets.find((s) => s.classNumber === nextSh.classNumber);
+      if (!prevSh) continue;
+      nextSh.students.forEach((ns, idx) => {
+        const ps = prevSh.students[idx];
+        if (!ps || ps.assignedClass !== ns.assignedClass) {
+          partnerUpdates[ns.id] = ns.assignedClass;
+        }
+      });
+    }
+    setPartnerDraftAssignments(partnerUpdates);
+    const hasCrossPartners = Object.keys(partnerUpdates).length > 0;
+
     if (activePlan) {
       const nextMap: Record<string, number> = {};
       for (const s of updatedSheet.students) {
@@ -850,20 +935,22 @@ export function ClassInputView({
     setAssignmentFilterClass('all');
 
     const planPrefix = activePlan ? `[${activePlan.label}] ` : '';
+    const partnerSuffix = hasCrossPartners ? ' (다른 반 함께배정 학생 포함)' : '';
     if (onlyUnassigned) {
       onNotify(
-        `${planPrefix}${selectedClass}반 미배정 ${unassignedCount}명을 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
+        `${planPrefix}${selectedClass}반 미배정 ${unassignedCount}명을 균등 가배정했습니다.${partnerSuffix} 저장 시 현황판에 반영됩니다.`,
       );
     } else {
       onNotify(
         `${planPrefix}${selectedClass}반 전체(${normalizedDrafts.length}명)를 ${getNewClassRangeLabel(
           effectiveNextClassCount,
-        )}에 균등 가배정했습니다. 저장 시 현황판에 반영됩니다.`,
+        )}에 균등 가배정했습니다.${partnerSuffix} 저장 시 현황판에 반영됩니다.`,
       );
     }
   };
 
   const handleClearLocalAssignments = () => {
+    setPartnerDraftAssignments({});
     if (activePlan) {
       setPlanDraftAssignments({});
       setIsPlanDirty(true);
@@ -974,20 +1061,45 @@ export function ClassInputView({
       activeSheet.students.map((s) => s.id).filter((id) => !validIds.has(id)),
     );
 
+    const updatedActiveSheet: ClassSheet = {
+      ...activeSheet,
+      teacherName: draftTeacher.trim(),
+      status: targetStatus,
+      students: validStudents,
+    };
+
+    const modifiedOtherSheets: ClassSheet[] = [];
+    if (!activePlan && hasPartnerUpdates) {
+      for (const sh of sheets) {
+        if (sh.classNumber === selectedClass) continue;
+        let changed = false;
+        const nextStudents = sh.students.map((st) => {
+          const nextCls = partnerDraftAssignments[st.id];
+          if (nextCls !== undefined && st.assignedClass !== nextCls) {
+            changed = true;
+            return { ...st, assignedClass: nextCls };
+          }
+          return st;
+        });
+        if (changed) {
+          modifiedOtherSheets.push({ ...sh, students: nextStudents });
+        }
+      }
+    }
+
     setSaving(true);
     try {
-      await saveClassSheet(
-        room.roomId,
-        {
-          ...activeSheet,
-          teacherName: draftTeacher.trim(),
-          status: targetStatus,
-          students: validStudents,
-        },
-        user,
-      );
+      if (modifiedOtherSheets.length > 0) {
+        await batchSaveAllClassSheets(
+          room.roomId,
+          [updatedActiveSheet, ...modifiedOtherSheets],
+          user,
+        );
+      } else {
+        await saveClassSheet(room.roomId, updatedActiveSheet, user);
+      }
 
-      if (activePlan) {
+      if (activePlan && (isPlanDirty || removedIds.size > 0 || hasPartnerUpdates)) {
         const nextAssignments: Record<string, number> = {};
         for (const [id, cls] of Object.entries(activePlan.assignments)) {
           if (!removedIds.has(id) && cls >= 1 && cls <= activePlan.nextClassCount) {
@@ -1000,6 +1112,15 @@ export function ClassInputView({
             nextAssignments[s.id] = draftCls;
           } else {
             delete nextAssignments[s.id];
+          }
+        }
+        for (const [partnerId, cls] of Object.entries(partnerDraftAssignments)) {
+          if (!removedIds.has(partnerId)) {
+            if (cls >= 1 && cls <= activePlan.nextClassCount) {
+              nextAssignments[partnerId] = cls;
+            } else {
+              delete nextAssignments[partnerId];
+            }
           }
         }
         await onSavePlanAssignments(activePlan, nextAssignments);
@@ -1023,6 +1144,7 @@ export function ClassInputView({
       setNumTextById({});
       setHighlightedEmptyIds(new Set());
       setIsDirty(false);
+      setPartnerDraftAssignments({});
       setIsPlanDirty(false);
       setHasRemoteUpdate(false);
       if (targetStatus === 'completed') {
@@ -1475,7 +1597,7 @@ export function ClassInputView({
           </div>
           <button
             type="button"
-            onClick={() => onGoToDashboard('originTable')}
+            onClick={() => onGoToDashboard(user.isAnonymous ? 'originTable' : 'board')}
             className="text-amber-800 dark:text-amber-200 font-semibold hover:underline whitespace-nowrap shrink-0 cursor-pointer"
           >
             현황판 확인 →
@@ -1514,7 +1636,7 @@ export function ClassInputView({
                             : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                         }`}
                       >
-                        {p.label}
+                        {!p.label.includes('학급') ? `${p.label} (${p.nextClassCount}학급)` : p.label}
                       </button>
                     );
                   })}
@@ -2548,6 +2670,11 @@ export function ClassInputView({
                     · 줄바꿈 정제 {pastePreview.cleanedLineBreaks}건
                   </span>
                 )}
+                {pastePreview.students.length > 0 && !pastePreview.hasGenderColumn && (
+                  <span className="text-[var(--color-text-muted)]">
+                    · 성별 열 없음 · 기본 &apos;남&apos; 적용
+                  </span>
+                )}
                 {pasteOverflowCount > 0 && (
                   <span className="text-[var(--color-warning)] font-semibold">
                     · 최대 {MAX_CLASS_STUDENTS}명 제한 ({pasteOverflowCount}명 초과 제외)
@@ -2604,6 +2731,7 @@ export function ClassInputView({
           setPendingClassSwitch(null);
           if (target !== null) {
             setIsDirty(false);
+            setPartnerDraftAssignments({});
             setIsPlanDirty(false);
             onSelectClass(target);
           }

@@ -337,11 +337,11 @@ service cloud.firestore {
             'updatedBy', 'updatedByName', 'updatedAt'
           ]);
 
-        allow delete: if isSignedIn()
+        allow delete: if isVerifiedUser()
           && isValidId(roomId)
           && isValidId(planId)
           && planId in ['plan_1', 'plan_2', 'plan_3']
-          && isRoomMember(roomId);
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid;
       }
     }
 

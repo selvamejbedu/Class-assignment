@@ -21,6 +21,7 @@ import { saveAs } from 'file-saver';
 import {
   NEW_CLASS_NAMES,
   getGradeLabel,
+  getGradeLeaderLabel,
   getNewClassLabel,
   getStudentRosterFields,
   isTransferStudent,
@@ -2205,11 +2206,11 @@ function buildSubForm3Sheet(
   );
 
   const authorName = (options.subFormAuthorName ?? '').trim();
-  const gradeNumText = room.grade >= 6 ? '6' : String(room.grade);
+  const gradeLeaderLabel = getGradeLeaderLabel(room.grade);
   rowIdx = addSubMetaPairRowsExcel(ws, rowIdx, totalCols, [
     [
       `제 ${getNextGradeNumberLabel(room)}`,
-      `작성자: ${gradeNumText}학년부장 ${authorName || '          '} (서명)`,
+      `작성자: ${gradeLeaderLabel} ${authorName || '          '} (서명)`,
     ],
   ]);
 
@@ -2340,11 +2341,11 @@ function buildSubForm4Sheet(
   );
 
   const authorName = (options.subFormAuthorName ?? '').trim();
-  const gradeNumText = room.grade >= 6 ? '6' : String(room.grade);
+  const gradeLeaderLabel = getGradeLeaderLabel(room.grade);
   rowIdx = addSubMetaPairRowsExcel(ws, rowIdx, totalCols, [
     [
       `${room.academicYear + 1}학년도 ${getNextGradeNumberLabel(room)}`,
-      `작성자: ${gradeNumText}학년부장 ${authorName || '          '} (서명)`,
+      `작성자: ${gradeLeaderLabel} ${authorName || '          '} (서명)`,
     ],
   ]);
 
@@ -3896,7 +3897,7 @@ function buildDocxSubForm3Body(
     buildDocxSubMetaTable([
       [
         `제 ${getNextGradeNumberLabel(room)}`,
-        `작성자: ${gradeNumText}학년부장 ${authorName || '          '} (서명)`,
+        `작성자: ${getGradeLeaderLabel(room.grade)} ${authorName || '          '} (서명)`,
       ],
     ]),
     new Paragraph({ spacing: { before: 40, after: 40 }, children: [] }),
@@ -3933,7 +3934,7 @@ function buildDocxSubForm4Body(
     DOCX_PORTRAIT_CONTENT_WIDTH,
   );
   const authorName = (options.subFormAuthorName ?? '').trim();
-  const gradeNumText = room.grade >= 6 ? '6' : String(room.grade);
+  const gradeLeaderLabel = getGradeLeaderLabel(room.grade);
 
   const tableRows: TableRow[] = [
     new TableRow({
@@ -4019,7 +4020,7 @@ function buildDocxSubForm4Body(
     buildDocxSubMetaTable([
       [
         `${room.academicYear + 1}학년도 ${getNextGradeNumberLabel(room)}`,
-        `작성자: ${gradeNumText}학년부장 ${authorName || '          '} (서명)`,
+        `작성자: ${gradeLeaderLabel} ${authorName || '          '} (서명)`,
       ],
     ]),
     new Paragraph({ spacing: { before: 40, after: 40 }, children: [] }),

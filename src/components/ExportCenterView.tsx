@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   getGradeLabel,
+  getGradeLeaderLabel,
   getNewClassLabel,
   isTransferStudent,
   type AssignmentPlan,
@@ -779,7 +780,7 @@ export function ExportCenterView({
         title="클릭하여 열 이동 · 정렬 · 삭제"
         className={`px-[var(--cell-px)] py-[var(--cell-py)] text-center whitespace-nowrap cursor-pointer select-none transition-colors duration-150 ${
           isSelected
-            ? '!bg-blue-100 !text-[#004FA6] ring-2 ring-inset ring-[#0062CC] print:!bg-[#f3f4f6] print:!text-[#111827] print:ring-0'
+            ? '!bg-[var(--color-primary-soft)] !text-[var(--color-primary-hover)] ring-2 ring-inset ring-[var(--color-primary-solid)] print:!bg-[#f3f4f6] print:!text-[#111827] print:ring-0'
             : 'hover:!bg-blue-50/70'
         } ${opts.extraClass ?? ''}`}
       >
@@ -798,7 +799,11 @@ export function ExportCenterView({
           </h1>
           <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
             {room.academicYear}학년도 {getGradeLabel(room.grade)} ·{' '}
-            {activePlan ? activePlan.label : '기본안'} ({room.nextClassCount}학급)
+            {activePlan
+              ? activePlan.label.includes('학급')
+                ? activePlan.label
+                : `${activePlan.label} (${room.nextClassCount}학급)`
+              : `기본안 (${room.nextClassCount}학급)`}
           </p>
         </div>
 
@@ -1724,7 +1729,7 @@ export function ExportCenterView({
           <div className="space-y-8">
             <div>
               <h3 className="text-sm font-bold text-[#111827] mb-2">
-                1. 기존반 × 신배정반 인원 교차 집계표
+                1. 기존반 × 편성반 인원 교차 집계표
               </h3>
               <table className="export-doc-table table-fixed min-w-[56rem] text-xs">
                 <colgroup>
@@ -2283,7 +2288,7 @@ export function ExportCenterView({
             <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs font-semibold text-[#111827] mb-3">
               <span>제 {getNextGradeNumberLabel(room)}</span>
               <div className="inline-flex items-baseline gap-2">
-                <span>작성자: {room.grade >= 6 ? '6' : room.grade}학년부장</span>
+                <span>작성자: {getGradeLeaderLabel(room.grade)}</span>
                 <span className="inline-block min-w-[4.5rem] border-b border-[#9CA3AF] text-center">
                   {subFormAuthorName.trim() || '\u00A0'}
                 </span>
@@ -2312,7 +2317,7 @@ export function ExportCenterView({
                         title="클릭하여 열 이동 · 정렬 · 삭제"
                         className={`px-[var(--cell-px)] py-[var(--cell-py)] text-center whitespace-nowrap cursor-pointer select-none transition-colors duration-150 ${
                           selectedColumnId === seg.col.id
-                            ? '!bg-blue-100 !text-[#004FA6] ring-2 ring-inset ring-[#0062CC] print:!bg-[#f3f4f6] print:!text-[#111827] print:ring-0'
+                            ? '!bg-[var(--color-primary-soft)] !text-[var(--color-primary-hover)] ring-2 ring-inset ring-[var(--color-primary-solid)] print:!bg-[#f3f4f6] print:!text-[#111827] print:ring-0'
                             : 'hover:!bg-blue-50/70'
                         }`}
                       >
@@ -2394,7 +2399,7 @@ export function ExportCenterView({
                 {room.academicYear + 1}학년도 {getNextGradeNumberLabel(room)}
               </span>
               <div className="inline-flex items-baseline gap-2">
-                <span>작성자: {room.grade >= 6 ? '6' : room.grade}학년부장</span>
+                <span>작성자: {getGradeLeaderLabel(room.grade)}</span>
                 <span className="inline-block min-w-[4.5rem] border-b border-[#9CA3AF] text-center">
                   {subFormAuthorName.trim() || '\u00A0'}
                 </span>

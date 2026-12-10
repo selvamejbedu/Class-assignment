@@ -36,6 +36,7 @@ interface SetupViewProps {
   onNotify: (msg: string) => void;
   onGoToInput: () => void;
   onDeleteRoom: () => Promise<void>;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 function clampInt(raw: string, min: number, max: number, fallback: number): number {
@@ -56,6 +57,7 @@ export function SetupView({
   onNotify,
   onGoToInput,
   onDeleteRoom,
+  onDirtyChange,
 }: SetupViewProps) {
   const isOwner = room.ownerId === user.uid && !user.isAnonymous;
 
@@ -74,6 +76,29 @@ export function SetupView({
   const [copied, setCopied] = useState<'none' | 'link' | 'guide'>('none');
   const [confirmSeedOpen, setConfirmSeedOpen] = useState(false);
   const [confirmDeleteRoomOpen, setConfirmDeleteRoomOpen] = useState(false);
+  const [pendingShrinkSave, setPendingShrinkSave] = useState<{
+    cleanedSchoolName: string;
+    maxStudents: number;
+    classCount: number;
+    nextClassCount: number;
+    trimmedTeachers: string[];
+    deletedClassCount: number;
+    deletedStudentCount: number;
+    unassignedStudentCount: number;
+  } | null>(null);
+
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+    };
+  }, []);
 
   const loadedRoomIdRef = useRef<string>(room.roomId);
   const roomSig = useMemo(
@@ -160,6 +185,47 @@ export function SetupView({
 
   const isSchoolScopedRoom = room.roomId.includes('_s');
 
+  const executeSaveConfig = async (payload: {
+    cleanedSchoolName: string;
+    maxStudents: number;
+    classCount: number;
+    nextClassCount: number;
+    trimmedTeachers: string[];
+  }) => {
+    setSaving(true);
+    try {
+      await updateRoomConfig(
+        room,
+        {
+          schoolName: payload.cleanedSchoolName,
+          maxStudentsPerClass: payload.maxStudents,
+          classCount: payload.classCount,
+          nextClassCount: payload.nextClassCount,
+          homeroomTeachers: payload.trimmedTeachers,
+          considerationTags: tags,
+        },
+        user,
+        sheets,
+      );
+      if (isOwner) {
+        try {
+          localStorage.setItem('class_assign_last_school_name', payload.cleanedSchoolName);
+        } catch {
+          // ignore
+        }
+      }
+      setIsDirty(false);
+      setHasRemoteUpdate(false);
+      onNotify('학년 환경설정이 저장되었습니다.');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? `저장 실패: ${err.message}` : '환경설정 저장에 실패했습니다.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async () => {
     const cleanedSchoolName =
       isOwner && !isSchoolScopedRoom
@@ -178,38 +244,46 @@ export function SetupView({
 
     const trimmedTeachers = Array.from({ length: classCount }, (_, idx) => teachers[idx] || '');
 
-    setSaving(true);
-    try {
-      await updateRoomConfig(
-        room,
-        {
-          schoolName: cleanedSchoolName,
-          maxStudentsPerClass: maxStudents,
-          classCount,
-          nextClassCount,
-          homeroomTeachers: trimmedTeachers,
-          considerationTags: tags,
-        },
-        user,
-        sheets,
-      );
-      if (isOwner) {
-        try {
-          localStorage.setItem('class_assign_last_school_name', cleanedSchoolName);
-        } catch {
-          // ignore
-        }
-      }
-      setIsDirty(false);
-      setHasRemoteUpdate(false);
-      onNotify('학년 환경설정이 저장되었습니다.');
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? `저장 실패: ${err.message}` : '환경설정 저장에 실패했습니다.',
-      );
-    } finally {
-      setSaving(false);
+    const deletedClassCount =
+      isOwner && classCount < room.classCount ? room.classCount - classCount : 0;
+    const deletedStudentCount =
+      deletedClassCount > 0
+        ? sheets
+            .filter((sh) => sh.classNumber > classCount)
+            .reduce((sum, sh) => sum + sh.students.length, 0)
+        : 0;
+    const unassignedStudentCount =
+      nextClassCount < room.nextClassCount
+        ? sheets
+            .filter((sh) => sh.classNumber <= classCount)
+            .reduce(
+              (sum, sh) =>
+                sum + sh.students.filter((st) => st.assignedClass > nextClassCount).length,
+              0,
+            )
+        : 0;
+
+    if (deletedStudentCount > 0 || unassignedStudentCount > 0) {
+      setPendingShrinkSave({
+        cleanedSchoolName,
+        maxStudents,
+        classCount,
+        nextClassCount,
+        trimmedTeachers,
+        deletedClassCount,
+        deletedStudentCount,
+        unassignedStudentCount,
+      });
+      return;
     }
+
+    await executeSaveConfig({
+      cleanedSchoolName,
+      maxStudents,
+      classCount,
+      nextClassCount,
+      trimmedTeachers,
+    });
   };
 
   const buildInviteUrl = () => {
@@ -704,6 +778,37 @@ export function SetupView({
           void onDeleteRoom();
         }}
         onCancel={() => setConfirmDeleteRoomOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={pendingShrinkSave !== null}
+        tone="danger"
+        title="학급 수 축소 확인"
+        description={(() => {
+          if (!pendingShrinkSave) return '';
+          const lines: string[] = [];
+          if (pendingShrinkSave.deletedStudentCount > 0) {
+            lines.push(
+              `기존 학급 수를 ${room.classCount}학급 → ${pendingShrinkSave.classCount}학급으로 줄이면 제외되는 ${pendingShrinkSave.classCount + 1}~${room.classCount}반 학생 ${pendingShrinkSave.deletedStudentCount}명의 데이터가 삭제됩니다.`,
+            );
+          }
+          if (pendingShrinkSave.unassignedStudentCount > 0) {
+            lines.push(
+              `신학년도 학급 수를 ${room.nextClassCount}학급 → ${pendingShrinkSave.nextClassCount}학급으로 줄이면 ${pendingShrinkSave.nextClassCount + 1}~${room.nextClassCount}반에 배정된 학생 ${pendingShrinkSave.unassignedStudentCount}명이 미배정으로 전환됩니다.`,
+            );
+          }
+          lines.push('계속 저장할까요?');
+          return lines.join('\n');
+        })()}
+        confirmLabel="저장하기"
+        onConfirm={() => {
+          const target = pendingShrinkSave;
+          setPendingShrinkSave(null);
+          if (target) {
+            void executeSaveConfig(target);
+          }
+        }}
+        onCancel={() => setPendingShrinkSave(null)}
       />
     </div>
   );

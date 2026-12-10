@@ -266,6 +266,11 @@ export function getGradeLabel(grade: number): string {
   return grade === 0 ? '신입생' : `${grade}학년`;
 }
 
+export function getGradeLeaderLabel(grade: number): string {
+  if (grade === 0) return '학년부장';
+  return `${Math.min(6, grade)}학년부장`;
+}
+
 export const NEW_CLASS_NAMES = [
   '가',
   '나',

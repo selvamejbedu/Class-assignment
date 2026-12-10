@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import {
   getNewClassLabel,
   hasTransferNote,
@@ -24,13 +24,12 @@ export function cleanCellText(raw: string): string {
     .trim();
 }
 
-/**
- * Parses raw TSV (Excel/Sheets copy-paste) or CSV text, properly preserving
- * quoted multiline cells ("3-3\n차은우") so they stay in one cell and get cleaned.
- */
-export function parseDelimitedRows(rawText: string): string[][] {
+function parseDelimitedRowsWithStats(rawText: string): {
+  rows: string[][];
+  cleanedLineBreaks: number;
+} {
   const text = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-  if (!text) return [];
+  if (!text) return { rows: [], cleanedLineBreaks: 0 };
 
   const firstLine = text.split('\n')[0] || '';
   const delimiter = firstLine.includes('\t') ? '\t' : ',';
@@ -39,6 +38,7 @@ export function parseDelimitedRows(rawText: string): string[][] {
   let row: string[] = [];
   let cell = '';
   let inQuotes = false;
+  let cleanedLineBreaks = 0;
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -51,6 +51,7 @@ export function parseDelimitedRows(rawText: string): string[][] {
       } else if (ch === '"') {
         inQuotes = false;
       } else {
+        if (ch === '\n') cleanedLineBreaks++;
         cell += ch;
       }
     } else if (ch === '"') {
@@ -75,7 +76,15 @@ export function parseDelimitedRows(rawText: string): string[][] {
     rows.push(row);
   }
 
-  return rows;
+  return { rows, cleanedLineBreaks };
+}
+
+/**
+ * Parses raw TSV (Excel/Sheets copy-paste) or CSV text, properly preserving
+ * quoted multiline cells ("3-3\n차은우") so they stay in one cell and get cleaned.
+ */
+export function parseDelimitedRows(rawText: string): string[][] {
+  return parseDelimitedRowsWithStats(rawText).rows;
 }
 
 function isGenderToken(val: string): boolean {
@@ -116,10 +125,11 @@ export function parsePastedStudents(
   currentClass: number,
   availableTags: string[],
   startNumber = 1,
-): { students: StudentRecord[]; cleanedLineBreaks: number } {
-  const cleanedLineBreaks = (rawText.match(/"[^"]*\n[^"]*"/g) || []).length;
-  const rows = parseDelimitedRows(rawText);
-  if (rows.length === 0) return { students: [], cleanedLineBreaks: 0 };
+): { students: StudentRecord[]; cleanedLineBreaks: number; hasGenderColumn: boolean } {
+  const { rows, cleanedLineBreaks } = parseDelimitedRowsWithStats(rawText);
+  if (rows.length === 0) {
+    return { students: [], cleanedLineBreaks: 0, hasGenderColumn: false };
+  }
 
   let dataRows = rows;
   let header: string[] | null = null;
@@ -171,6 +181,7 @@ export function parsePastedStudents(
 
   const students: StudentRecord[] = [];
   const now = Date.now();
+  let matchedAnyHeaderlessGender = false;
 
   dataRows.forEach((cols, idx) => {
     let studentNumber = startNumber + idx;
@@ -227,10 +238,17 @@ export function parsePastedStudents(
           rawSep = cols[11] || '';
           rawTogether = cols[12] || '';
         } else if (/^\d+(반|-\d+)?$/.test(c1) && c2) {
-          // Legacy: [번호, 반, 성명, 성별, ...]
+          // Legacy: [번호, 반, 성명, (성별?), ...]
           name = c2;
-          gender = detectGender(cols[3] || '');
-          const rest = cols.slice(4);
+          const c3 = cols[3] || '';
+          const hasGenderTok = isGenderToken(c3);
+          if (hasGenderTok) {
+            gender = detectGender(c3);
+            matchedAnyHeaderlessGender = true;
+          } else {
+            gender = '남';
+          }
+          const rest = hasGenderTok ? cols.slice(4) : cols.slice(3);
           rest.forEach((val) => {
             if (!val) return;
             if (/01[016789][-\s]?\d{3,4}[-\s]?\d{4}/.test(val) && !guardian1Phone) {
@@ -244,10 +262,16 @@ export function parsePastedStudents(
             }
           });
         } else {
-          // Legacy: [번호, 성명, 성별, ...]
+          // Legacy: [번호, 성명, (성별?), ...]
           name = c1;
-          gender = detectGender(c2);
-          const rest = cols.slice(3);
+          const hasGenderTok = isGenderToken(c2);
+          if (hasGenderTok) {
+            gender = detectGender(c2);
+            matchedAnyHeaderlessGender = true;
+          } else {
+            gender = '남';
+          }
+          const rest = hasGenderTok ? cols.slice(3) : cols.slice(2);
           rest.forEach((val) => {
             if (!val) return;
             if (/01[016789][-\s]?\d{3,4}[-\s]?\d{4}/.test(val) && !guardian1Phone) {
@@ -264,6 +288,7 @@ export function parsePastedStudents(
       } else {
         name = c0;
         if (isGenderToken(c1)) {
+          matchedAnyHeaderlessGender = true;
           gender = detectGender(c1);
           guardian1Phone = cols[2] || '';
           addressApt = cols[3] || '';
@@ -297,7 +322,8 @@ export function parsePastedStudents(
     const cleanNote = cleanCellText(note);
 
     const matchedTags = new Set<string>();
-    const combinedTagSource = `${rawTags} ${cleanNote}`;
+    const explicitTagsMode = Boolean(header && colTags >= 0);
+    const combinedTagSource = explicitTagsMode ? rawTags : `${rawTags} ${cleanNote}`;
     const compactTagSource = combinedTagSource.replace(/\s+/g, '');
     availableTags.forEach((tag) => {
       const compactTag = tag.replace(/\s+/g, '');
@@ -308,6 +334,13 @@ export function parsePastedStudents(
         matchedTags.add(tag);
       }
     });
+    if (
+      explicitTagsMode &&
+      cleanNote.includes('정원외') &&
+      availableTags.includes('정원외관리')
+    ) {
+      matchedTags.add('정원외관리');
+    }
 
     const separationTargets = rawSep
       .split(/[,/·]/)
@@ -356,7 +389,8 @@ export function parsePastedStudents(
     });
   });
 
-  return { students, cleanedLineBreaks };
+  const hasGenderColumn = header ? colGender >= 0 : matchedAnyHeaderlessGender;
+  return { students, cleanedLineBreaks, hasGenderColumn };
 }
 
 function excelCellToString(value: ExcelJS.CellValue): string {
@@ -400,6 +434,7 @@ export async function parseUploadedExcelFile(
     return parsePastedStudents(text, currentClass, availableTags).students;
   }
 
+  const { default: ExcelJS } = await import('exceljs');
   const buffer = await file.arrayBuffer();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
@@ -665,7 +700,7 @@ export function analyzeGrade(
 
         const match = nc.students.find((other) => {
           if (other.id === s.id) return false;
-          if (!matchesSeparationTarget(other, trimmedTarget)) return false;
+          if (!matchesSeparationTarget(other, trimmedTarget, activeStudents)) return false;
           if (hintedClass !== null && homonymNames.has(trimmedTarget)) {
             return other.currentClass === hintedClass;
           }
@@ -803,7 +838,7 @@ function findMatchedTargetStudent(
 
   return candidates.find((other) => {
     if (other.id === source.id) return false;
-    if (!matchesSeparationTarget(other, trimmedTarget)) return false;
+    if (!matchesSeparationTarget(other, trimmedTarget, candidates)) return false;
     if (hintedClass !== null && homonymNames.has(trimmedTarget)) {
       return other.currentClass === hintedClass;
     }
@@ -886,8 +921,13 @@ function buildTogetherComponents(
 /**
  * Matches separation / together targets even when homonyms exist across classes.
  * Accepts: "1-1 김서준", "1반 1번 김서준", "1반 김서준", or plain "김서준".
+ * When student numbers shift after renumbering, falls back to unique name match in targetClass if allCandidates is provided.
  */
-export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: string): boolean {
+export function matchesSeparationTarget(
+  candidate: StudentRecord,
+  rawTarget: string,
+  allCandidates?: StudentRecord[],
+): boolean {
   const target = rawTarget.trim();
   if (!target) return false;
   const candidateName = candidate.name.trim();
@@ -896,21 +936,55 @@ export function matchesSeparationTarget(candidate: StudentRecord, rawTarget: str
   // Format: "1-1 김서준"
   const classNumMatch = target.match(/^(\d+)-(\d+)\s+(.+)$/);
   if (classNumMatch) {
-    return (
-      candidate.currentClass === Number(classNumMatch[1]) &&
-      candidate.studentNumber === Number(classNumMatch[2]) &&
-      candidateName === classNumMatch[3].trim()
-    );
+    const targetClass = Number(classNumMatch[1]);
+    const targetNum = Number(classNumMatch[2]);
+    const targetName = classNumMatch[3].trim();
+    if (candidate.currentClass !== targetClass || candidateName !== targetName) {
+      return false;
+    }
+    if (candidate.studentNumber === targetNum) return true;
+    if (allCandidates) {
+      const hasExactMatch = allCandidates.some(
+        (s) =>
+          s.currentClass === targetClass &&
+          s.studentNumber === targetNum &&
+          s.name.trim() === targetName,
+      );
+      if (!hasExactMatch) {
+        const sameNameInClassCount = allCandidates.filter(
+          (s) => s.currentClass === targetClass && s.name.trim() === targetName,
+        ).length;
+        return sameNameInClassCount === 1;
+      }
+    }
+    return false;
   }
 
   // Format: "1반 1번 김서준" or "1반 김서준"
   const classKoreanMatch = target.match(/^(\d+)반(?:\s+(\d+)번)?\s+(.+)$/);
   if (classKoreanMatch) {
-    const clsOk = candidate.currentClass === Number(classKoreanMatch[1]);
-    const numOk = classKoreanMatch[2]
-      ? candidate.studentNumber === Number(classKoreanMatch[2])
-      : true;
-    return clsOk && numOk && candidateName === classKoreanMatch[3].trim();
+    const targetClass = Number(classKoreanMatch[1]);
+    const targetNum = classKoreanMatch[2] ? Number(classKoreanMatch[2]) : null;
+    const targetName = classKoreanMatch[3].trim();
+    if (candidate.currentClass !== targetClass || candidateName !== targetName) {
+      return false;
+    }
+    if (targetNum === null || candidate.studentNumber === targetNum) return true;
+    if (allCandidates) {
+      const hasExactMatch = allCandidates.some(
+        (s) =>
+          s.currentClass === targetClass &&
+          s.studentNumber === targetNum &&
+          s.name.trim() === targetName,
+      );
+      if (!hasExactMatch) {
+        const sameNameInClassCount = allCandidates.filter(
+          (s) => s.currentClass === targetClass && s.name.trim() === targetName,
+        ).length;
+        return sameNameInClassCount === 1;
+      }
+    }
+    return false;
   }
 
   return candidateName === target;
@@ -1014,6 +1088,20 @@ function isPureHangul(text: string): boolean {
   return true;
 }
 
+const COMPOUND_CODA_LIAISON_MAP: Record<string, [string, string]> = {
+  ㄳ: ['ㄱ', 'ㅅ'],
+  ㄵ: ['ㄴ', 'ㅈ'],
+  ㄶ: ['', 'ㄴ'],
+  ㄺ: ['ㄹ', 'ㄱ'],
+  ㄻ: ['ㄹ', 'ㅁ'],
+  ㄼ: ['ㄹ', 'ㅂ'],
+  ㄽ: ['ㄹ', 'ㅅ'],
+  ㄾ: ['ㄹ', 'ㅌ'],
+  ㄿ: ['ㄹ', 'ㅍ'],
+  ㅀ: ['', 'ㄹ'],
+  ㅄ: ['ㅂ', 'ㅅ'],
+};
+
 export function extractGivenName(fullName: string): string {
   const compact = (fullName ?? '').replace(/\s+/g, '');
   if (!compact) return '';
@@ -1024,6 +1112,9 @@ export function extractGivenName(fullName: string): string {
     return compact.slice(2);
   }
   if (compact.length >= 3) {
+    return compact.slice(1);
+  }
+  if (compact.length === 2 && isPureHangul(compact)) {
     return compact.slice(1);
   }
   return compact;
@@ -1046,12 +1137,16 @@ export function normalizeKoreanPhonetic(text: string): PhoneticSyllable[] {
     });
   }
 
-  // 1. Liaison (연음): non-'ㅇ' coda before 'ㅇ' onset moves to next onset ('ㅎ' coda drops)
+  // 1. Liaison (연음): non-'ㅇ' coda before 'ㅇ' onset moves to next onset ('ㅎ' coda drops, compound codas split)
   for (let i = 0; i < syllables.length - 1; i++) {
     const curr = syllables[i];
     const next = syllables[i + 1];
     if (curr.jong !== '' && curr.jong !== 'ㅇ' && next.cho === 'ㅇ') {
-      if (curr.jong === 'ㅎ') {
+      const compound = COMPOUND_CODA_LIAISON_MAP[curr.jong];
+      if (compound) {
+        curr.jong = compound[0];
+        next.cho = compound[1];
+      } else if (curr.jong === 'ㅎ') {
         curr.jong = '';
       } else {
         next.cho = curr.jong;
@@ -1278,7 +1373,8 @@ function evaluateUnitPlacementCost(
   existingMembers: StudentRecord[],
   maxStudentsPerClass: number,
   balanceTargets: BalanceTargets,
-  togetherPartnersByStudentId?: Record<string, StudentRecord[]>,
+  togetherPartnersByStudentId: Record<string, StudentRecord[]> | undefined,
+  allStudents: StudentRecord[],
 ): number {
   const unitIds = new Set(unit.map((s) => s.id));
   const simMembers = [...existingMembers];
@@ -1290,22 +1386,22 @@ function evaluateUnitPlacementCost(
       (togetherPartnersByStudentId?.[s.id] ?? []).map((p) => p.id),
     );
 
-    // 1. Hard penalties (must never be violated if avoidable)
+    // 1. Hard penalties (must strictly exceed sum of all Rank 2 balance caps = 27000)
     if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
-      cost += 50000;
+      cost += 100000;
     }
     // Separation / twin conflict (bidirectional check)
     const hasSepConflict = simMembers.some(
       (m) =>
-        s.separationTargets.some((t) => matchesSeparationTarget(m, t)) ||
-        m.separationTargets.some((t) => matchesSeparationTarget(s, t)),
+        s.separationTargets.some((t) => matchesSeparationTarget(m, t, allStudents)) ||
+        m.separationTargets.some((t) => matchesSeparationTarget(s, t, allStudents)),
     );
     if (hasSepConflict) {
-      cost += 30000;
+      cost += 60000;
     }
     // Homonym conflict
     if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
-      cost += 20000;
+      cost += 40000;
     }
     // Implicit twin separation (skip members of the same together unit)
     if (s.considerations.includes('쌍둥이')) {
@@ -1319,7 +1415,7 @@ function evaluateUnitPlacementCost(
             (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
       );
       if (hasLikelyTwin) {
-        cost += 12000;
+        cost += 28000;
       }
     }
 
@@ -1329,36 +1425,37 @@ function evaluateUnitPlacementCost(
       (m) => m.currentClass === s.currentClass && m.gender === s.gender,
     ).length;
 
-    // 2. Strong compliance penalties (similar names + origin/gender target caps)
-    for (const m of simMembers) {
-      if (unitIds.has(m.id) || partnerIds.has(m.id)) continue;
-      const sim = compareKoreanNameSimilarity(s.name, m.name);
-      if (sim) {
-        cost += sim.level === 'exact' ? 6000 : 1800;
-      }
-    }
-
+    // 2. Absolute balance upper-bound caps (outrank similar names)
     const originGenderTarget =
       balanceTargets.originGenderMaxTarget[`${s.currentClass}_${s.gender}`];
     if (originGenderTarget !== undefined && sameOriginGenderCount + 1 > originGenderTarget) {
-      cost += 3500;
+      cost += 8000;
     }
 
     const originTarget = balanceTargets.originMaxTarget[s.currentClass];
     if (originTarget !== undefined && sameOriginCount + 1 > originTarget) {
-      cost += 2500;
+      cost += 7000;
     }
 
     if (!s.isOutOfQuota && quotaMembers + 1 > balanceTargets.totalInQuotaMaxTarget) {
-      cost += 1500;
+      cost += 6000;
     }
     if (sameGenderCount + 1 > balanceTargets.totalGenderMaxTarget[s.gender]) {
-      cost += 1500;
+      cost += 6000;
     }
 
-    // 3. Soft balance terms
-    cost += sameOriginGenderCount * 320;
-    cost += sameOriginCount * 260;
+    // 3. Similar Korean name dispersion
+    for (const m of simMembers) {
+      if (unitIds.has(m.id) || partnerIds.has(m.id)) continue;
+      const sim = compareKoreanNameSimilarity(s.name, m.name);
+      if (sim) {
+        cost += sim.level === 'exact' ? 3500 : 1200;
+      }
+    }
+
+    // 4. Soft balance terms
+    cost += sameOriginGenderCount * 420;
+    cost += sameOriginCount * 320;
 
     if (isTransferStudent(s)) {
       const sameTransferCount = simMembers.filter((m) => isTransferStudent(m)).length;
@@ -1370,8 +1467,8 @@ function evaluateUnitPlacementCost(
       cost += outOfQuotaCount * 220;
     }
 
-    cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 180;
-    cost += sameGenderCount * 160;
+    cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 200;
+    cost += sameGenderCount * 180;
 
     // Distribute consideration tags evenly
     for (const tag of s.considerations) {
@@ -1398,6 +1495,7 @@ function pickBalancedTargetClass(
   maxStudentsPerClass: number,
   balanceTargets: BalanceTargets,
   togetherPartnersByStudentId: Record<string, StudentRecord[]>,
+  allStudents: StudentRecord[],
   fallbackIdx: number,
 ): number {
   const costs = new Array<number>(nextClassCount);
@@ -1410,6 +1508,7 @@ function pickBalancedTargetClass(
       maxStudentsPerClass,
       balanceTargets,
       togetherPartnersByStudentId,
+      allStudents,
     );
     costs[c] = cost;
     if (cost < minCost) minCost = cost;
@@ -1424,6 +1523,553 @@ function pickBalancedTargetClass(
 
   if (candidates.length === 0) return fallbackIdx % nextClassCount;
   return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+function computeSpreadAfterDelta(
+  vSrc: number,
+  vDst: number,
+  minV: number,
+  maxV: number,
+  cntMin: number,
+  cntMax: number,
+): number {
+  const newMax =
+    vDst >= maxV
+      ? vDst + 1
+      : vSrc === maxV && cntMax === 1 && vDst < maxV - 1
+        ? maxV - 1
+        : maxV;
+  const newMin =
+    vSrc <= minV
+      ? vSrc - 1
+      : vDst === minV && cntMin === 1 && vSrc > minV + 1
+        ? minV + 1
+        : minV;
+  return newMax - newMin;
+}
+
+interface DimStats {
+  min: number;
+  max: number;
+  cntMin: number;
+  cntMax: number;
+}
+
+function buildDimStats(values: number[]): DimStats {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let cntMin = 0;
+  let cntMax = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (v < min) {
+      min = v;
+      cntMin = 1;
+    } else if (v === min) {
+      cntMin++;
+    }
+    if (v > max) {
+      max = v;
+      cntMax = 1;
+    } else if (v === max) {
+      cntMax++;
+    }
+  }
+  return { min, max, cntMin, cntMax };
+}
+
+function shuffledIndices(length: number): number[] {
+  const arr = Array.from({ length }, (_, i) => i);
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
+ * Post-assignment rebalancing pass: moves or swaps solo students across new classes
+ * until (originClass, gender), originClass, gender, and inQuota counts all satisfy
+ * max - min <= 1 without introducing any new hard conflicts.
+ * Uses precomputed pairwise maps + O(1) incremental histogram stats so even 12 classes (336+ students)
+ * rebalance in a few milliseconds.
+ */
+function rebalanceBuckets(
+  buckets: StudentRecord[][],
+  maxStudentsPerClass: number,
+  togetherPartnersByStudentId: Record<string, StudentRecord[]>,
+  allStudents: StudentRecord[],
+): void {
+  const bLen = buckets.length;
+  if (bLen <= 1) return;
+
+  // Map every student in buckets to a compact integer index 0..N-1
+  const flatStudents: StudentRecord[] = [];
+  const idToIdx = new Map<string, number>();
+  const bucketMemberIdxs: number[][] = Array.from({ length: bLen }, () => []);
+
+  for (let c = 0; c < bLen; c++) {
+    for (const s of buckets[c]) {
+      const idx = flatStudents.length;
+      flatStudents.push(s);
+      idToIdx.set(s.id, idx);
+      bucketMemberIdxs[c].push(idx);
+    }
+  }
+  const N = flatStudents.length;
+  if (N === 0) return;
+
+  const originClasses = Array.from(new Set(allStudents.map((s) => s.currentClass)));
+  const originClassToIdx = new Map<number, number>();
+  originClasses.forEach((oc, idx) => originClassToIdx.set(oc, idx));
+
+  const ogKeys = Array.from(
+    new Set(allStudents.map((s) => `${s.currentClass}_${s.gender}`)),
+  );
+  const ogKeyToIdx = new Map<string, number>();
+  ogKeys.forEach((k, idx) => ogKeyToIdx.set(k, idx));
+
+  const oLen = originClasses.length;
+  const ogLen = ogKeys.length;
+
+  const sOriginIdx = new Int32Array(N);
+  const sOgIdx = new Int32Array(N);
+  const sGenderIdx = new Uint8Array(N);
+  const sOutOfQuota = new Uint8Array(N);
+  const sSolo = new Uint8Array(N);
+  const sNameKey: string[] = new Array(N);
+
+  for (let i = 0; i < N; i++) {
+    const s = flatStudents[i];
+    sOriginIdx[i] = originClassToIdx.get(s.currentClass) ?? 0;
+    sOgIdx[i] = ogKeyToIdx.get(`${s.currentClass}_${s.gender}`) ?? 0;
+    sGenderIdx[i] = s.gender === '남' ? 0 : 1;
+    sOutOfQuota[i] = s.isOutOfQuota ? 1 : 0;
+    sSolo[i] = (togetherPartnersByStudentId[s.id]?.length ?? 0) === 0 ? 1 : 0;
+    sNameKey[i] = s.name.trim();
+  }
+
+  // Precompute pairwise hard conflicts (separation + implicit twins) and similar-name penalties once
+  const hardPairSets: Set<number>[] = Array.from({ length: N }, () => new Set<number>());
+  const simPairMaps: Map<number, number>[] = Array.from(
+    { length: N },
+    () => new Map<number, number>(),
+  );
+  const partnerIdxSets: Set<number>[] = Array.from({ length: N }, (_, i) => {
+    const set = new Set<number>();
+    for (const p of togetherPartnersByStudentId[flatStudents[i].id] ?? []) {
+      const pIdx = idToIdx.get(p.id);
+      if (pIdx !== undefined) set.add(pIdx);
+    }
+    return set;
+  });
+
+  for (let i = 0; i < N; i++) {
+    const a = flatStudents[i];
+    const aTrim = a.name.trim();
+    const aIsTwin = a.considerations.includes('쌍둥이');
+    const aFirst = aTrim.charAt(0);
+    for (let j = i + 1; j < N; j++) {
+      const b = flatStudents[j];
+      let hard =
+        a.separationTargets.some((t) => matchesSeparationTarget(b, t, allStudents)) ||
+        b.separationTargets.some((t) => matchesSeparationTarget(a, t, allStudents));
+
+      if (!hard && aIsTwin && b.considerations.includes('쌍둥이') && !partnerIdxSets[i].has(j)) {
+        const bTrim = b.name.trim();
+        const sameSurname = aFirst !== '' && aFirst === bTrim.charAt(0);
+        const mentionsEachOther =
+          Boolean(a.cohabitingStudent && bTrim && a.cohabitingStudent.includes(bTrim)) ||
+          Boolean(b.cohabitingStudent && aTrim && b.cohabitingStudent.includes(aTrim));
+        if (sameSurname || mentionsEachOther) {
+          hard = true;
+        }
+      }
+      if (hard) {
+        hardPairSets[i].add(j);
+        hardPairSets[j].add(i);
+      }
+
+      if (!partnerIdxSets[i].has(j)) {
+        const sim = compareKoreanNameSimilarity(a.name, b.name);
+        if (sim) {
+          const w = sim.level === 'exact' ? 300 : 60;
+          simPairMaps[i].set(j, w);
+          simPairMaps[j].set(i, w);
+        }
+      }
+    }
+  }
+
+  // Per-bucket counts
+  const ogCounts = Array.from({ length: ogLen }, () => new Array<number>(bLen).fill(0));
+  const oCounts = Array.from({ length: oLen }, () => new Array<number>(bLen).fill(0));
+  const gCounts = [new Array<number>(bLen).fill(0), new Array<number>(bLen).fill(0)];
+  const qCounts = new Array<number>(bLen).fill(0);
+
+  for (let c = 0; c < bLen; c++) {
+    for (const sIdx of bucketMemberIdxs[c]) {
+      ogCounts[sOgIdx[sIdx]][c]++;
+      oCounts[sOriginIdx[sIdx]][c]++;
+      gCounts[sGenderIdx[sIdx]][c]++;
+      if (!sOutOfQuota[sIdx]) qCounts[c]++;
+    }
+  }
+
+  const linkHardExcluding = (studentIdx: number, bucketIdx: number, excludeIdx: number): number => {
+    const members = bucketMemberIdxs[bucketIdx];
+    const hSet = hardPairSets[studentIdx];
+    const nameKey = sNameKey[studentIdx];
+    let links = 0;
+    let sameNamePresent = 0;
+    for (let k = 0; k < members.length; k++) {
+      const mIdx = members[k];
+      if (mIdx === studentIdx || mIdx === excludeIdx) continue;
+      if (hSet.has(mIdx)) links++;
+      if (nameKey !== '' && sNameKey[mIdx] === nameKey) sameNamePresent = 1;
+    }
+    return links + sameNamePresent;
+  };
+
+  const linkSimExcluding = (studentIdx: number, bucketIdx: number, excludeIdx: number): number => {
+    const sMap = simPairMaps[studentIdx];
+    if (sMap.size === 0) return 0;
+    const members = bucketMemberIdxs[bucketIdx];
+    let sum = 0;
+    for (let k = 0; k < members.length; k++) {
+      const mIdx = members[k];
+      if (mIdx === studentIdx || mIdx === excludeIdx) continue;
+      sum += sMap.get(mIdx) ?? 0;
+    }
+    return sum;
+  };
+
+  const MAX_ITERATIONS = 80;
+  for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
+    const ogStats = ogCounts.map(buildDimStats);
+    const oStats = oCounts.map(buildDimStats);
+    const gStats = gCounts.map(buildDimStats);
+    const qStats = buildDimStats(qCounts);
+
+    let hasImbalanceOverOne = qStats.max - qStats.min > 1;
+    if (!hasImbalanceOverOne) {
+      for (let i = 0; i < ogLen; i++) {
+        if (ogStats[i].max - ogStats[i].min > 1) {
+          hasImbalanceOverOne = true;
+          break;
+        }
+      }
+    }
+    if (!hasImbalanceOverOne) {
+      for (let i = 0; i < oLen; i++) {
+        if (oStats[i].max - oStats[i].min > 1) {
+          hasImbalanceOverOne = true;
+          break;
+        }
+      }
+    }
+    if (!hasImbalanceOverOne) {
+      for (let i = 0; i < 2; i++) {
+        if (gStats[i].max - gStats[i].min > 1) {
+          hasImbalanceOverOne = true;
+          break;
+        }
+      }
+    }
+    if (!hasImbalanceOverOne) break;
+
+    let bestTotalDelta = 0;
+    let bestAction:
+      | { type: 'move'; src: number; dst: number; srcPos: number }
+      | { type: 'swap'; src: number; dst: number; srcPos: number; dstPos: number }
+      | null = null;
+
+    const evalMoveBalanceDelta = (
+      src: number,
+      dst: number,
+      og: number,
+      o: number,
+      g: number,
+      isInQ: boolean,
+    ): number => {
+      let d = 0;
+      // og
+      const ogV1 = ogCounts[og][src];
+      const ogV2 = ogCounts[og][dst];
+      const ogSt = ogStats[og];
+      const ogNewSpread = computeSpreadAfterDelta(ogV1, ogV2, ogSt.min, ogSt.max, ogSt.cntMin, ogSt.cntMax);
+      d += (Math.max(0, ogNewSpread - 1) - Math.max(0, ogSt.max - ogSt.min - 1)) * 1_000_000;
+      d += 2 * (ogV2 - ogV1 + 1) * 500;
+
+      // origin
+      const oV1 = oCounts[o][src];
+      const oV2 = oCounts[o][dst];
+      const oSt = oStats[o];
+      const oNewSpread = computeSpreadAfterDelta(oV1, oV2, oSt.min, oSt.max, oSt.cntMin, oSt.cntMax);
+      d += (Math.max(0, oNewSpread - 1) - Math.max(0, oSt.max - oSt.min - 1)) * 100_000;
+      d += 2 * (oV2 - oV1 + 1) * 350;
+
+      // gender
+      const gV1 = gCounts[g][src];
+      const gV2 = gCounts[g][dst];
+      const gSt = gStats[g];
+      const gNewSpread = computeSpreadAfterDelta(gV1, gV2, gSt.min, gSt.max, gSt.cntMin, gSt.cntMax);
+      d += (Math.max(0, gNewSpread - 1) - Math.max(0, gSt.max - gSt.min - 1)) * 50_000;
+      d += 2 * (gV2 - gV1 + 1) * 250;
+
+      // inQuota
+      if (isInQ) {
+        const qV1 = qCounts[src];
+        const qV2 = qCounts[dst];
+        const qNewSpread = computeSpreadAfterDelta(qV1, qV2, qStats.min, qStats.max, qStats.cntMin, qStats.cntMax);
+        d += (Math.max(0, qNewSpread - 1) - Math.max(0, qStats.max - qStats.min - 1)) * 50_000;
+        d += 2 * (qV2 - qV1 + 1) * 250;
+      }
+      return d;
+    };
+
+    const evalSwapBalanceDelta = (
+      src: number,
+      dst: number,
+      ogA: number,
+      oA: number,
+      gA: number,
+      inQA: boolean,
+      ogB: number,
+      oB: number,
+      gB: number,
+      inQB: boolean,
+    ): number => {
+      let d = 0;
+      if (ogA !== ogB) {
+        // ogA: src -> dst, ogB: dst -> src
+        const a1 = ogCounts[ogA][src];
+        const a2 = ogCounts[ogA][dst];
+        const stA = ogStats[ogA];
+        const spA = computeSpreadAfterDelta(a1, a2, stA.min, stA.max, stA.cntMin, stA.cntMax);
+        d += (Math.max(0, spA - 1) - Math.max(0, stA.max - stA.min - 1)) * 1_000_000;
+        d += 2 * (a2 - a1 + 1) * 500;
+
+        const b1 = ogCounts[ogB][dst];
+        const b2 = ogCounts[ogB][src];
+        const stB = ogStats[ogB];
+        const spB = computeSpreadAfterDelta(b1, b2, stB.min, stB.max, stB.cntMin, stB.cntMax);
+        d += (Math.max(0, spB - 1) - Math.max(0, stB.max - stB.min - 1)) * 1_000_000;
+        d += 2 * (b2 - b1 + 1) * 500;
+      }
+
+      if (oA !== oB) {
+        const a1 = oCounts[oA][src];
+        const a2 = oCounts[oA][dst];
+        const stA = oStats[oA];
+        const spA = computeSpreadAfterDelta(a1, a2, stA.min, stA.max, stA.cntMin, stA.cntMax);
+        d += (Math.max(0, spA - 1) - Math.max(0, stA.max - stA.min - 1)) * 100_000;
+        d += 2 * (a2 - a1 + 1) * 350;
+
+        const b1 = oCounts[oB][dst];
+        const b2 = oCounts[oB][src];
+        const stB = oStats[oB];
+        const spB = computeSpreadAfterDelta(b1, b2, stB.min, stB.max, stB.cntMin, stB.cntMax);
+        d += (Math.max(0, spB - 1) - Math.max(0, stB.max - stB.min - 1)) * 100_000;
+        d += 2 * (b2 - b1 + 1) * 350;
+      }
+
+      if (gA !== gB) {
+        const a1 = gCounts[gA][src];
+        const a2 = gCounts[gA][dst];
+        const stA = gStats[gA];
+        const spA = computeSpreadAfterDelta(a1, a2, stA.min, stA.max, stA.cntMin, stA.cntMax);
+        d += (Math.max(0, spA - 1) - Math.max(0, stA.max - stA.min - 1)) * 50_000;
+        d += 2 * (a2 - a1 + 1) * 250;
+
+        const b1 = gCounts[gB][dst];
+        const b2 = gCounts[gB][src];
+        const stB = gStats[gB];
+        const spB = computeSpreadAfterDelta(b1, b2, stB.min, stB.max, stB.cntMin, stB.cntMax);
+        d += (Math.max(0, spB - 1) - Math.max(0, stB.max - stB.min - 1)) * 50_000;
+        d += 2 * (b2 - b1 + 1) * 250;
+      }
+
+      if (inQA !== inQB) {
+        const q1 = inQA ? qCounts[src] : qCounts[dst];
+        const q2 = inQA ? qCounts[dst] : qCounts[src];
+        const qSp = computeSpreadAfterDelta(q1, q2, qStats.min, qStats.max, qStats.cntMin, qStats.cntMax);
+        d += (Math.max(0, qSp - 1) - Math.max(0, qStats.max - qStats.min - 1)) * 50_000;
+        d += 2 * (q2 - q1 + 1) * 250;
+      }
+      return d;
+    };
+
+    const bucketOrder = shuffledIndices(bLen);
+    for (const src of bucketOrder) {
+      const srcMembers = bucketMemberIdxs[src];
+      const srcOrder = shuffledIndices(srcMembers.length);
+
+      for (const dst of bucketOrder) {
+        if (src === dst) continue;
+        const dstMembers = bucketMemberIdxs[dst];
+        const dstOrder = shuffledIndices(dstMembers.length);
+
+        // 1-student moves: src -> dst
+        for (const srcPos of srcOrder) {
+          const idxA = srcMembers[srcPos];
+          if (!sSolo[idxA]) continue;
+
+          const inQA = !sOutOfQuota[idxA];
+          const balDelta = evalMoveBalanceDelta(
+            src,
+            dst,
+            sOgIdx[idxA],
+            sOriginIdx[idxA],
+            sGenderIdx[idxA],
+            inQA,
+          );
+          if (balDelta > 0 || balDelta > bestTotalDelta + 4000) continue;
+
+          const qOverDelta =
+            inQA
+              ? Math.max(0, qCounts[src] - 1 - maxStudentsPerClass) +
+                Math.max(0, qCounts[dst] + 1 - maxStudentsPerClass) -
+                (Math.max(0, qCounts[src] - maxStudentsPerClass) +
+                  Math.max(0, qCounts[dst] - maxStudentsPerClass))
+              : 0;
+          const hardDelta =
+            linkHardExcluding(idxA, dst, -1) -
+            linkHardExcluding(idxA, src, -1) +
+            qOverDelta;
+          if (hardDelta > 0) continue;
+
+          const simDelta =
+            linkSimExcluding(idxA, dst, -1) - linkSimExcluding(idxA, src, -1);
+          const totalDelta = balDelta + simDelta;
+          if (totalDelta < bestTotalDelta) {
+            bestTotalDelta = totalDelta;
+            bestAction = { type: 'move', src, dst, srcPos };
+          }
+        }
+
+        // 1:1 swaps: src <-> dst
+        for (const srcPos of srcOrder) {
+          const idxA = srcMembers[srcPos];
+          if (!sSolo[idxA]) continue;
+          const ogA = sOgIdx[idxA];
+          const oA = sOriginIdx[idxA];
+          const gA = sGenderIdx[idxA];
+          const inQA = !sOutOfQuota[idxA];
+
+          for (const dstPos of dstOrder) {
+            const idxB = dstMembers[dstPos];
+            if (!sSolo[idxB]) continue;
+            const ogB = sOgIdx[idxB];
+            const oB = sOriginIdx[idxB];
+            const gB = sGenderIdx[idxB];
+            const inQB = !sOutOfQuota[idxB];
+            if (ogA === ogB && inQA === inQB) continue;
+
+            const balDelta = evalSwapBalanceDelta(
+              src,
+              dst,
+              ogA,
+              oA,
+              gA,
+              inQA,
+              ogB,
+              oB,
+              gB,
+              inQB,
+            );
+            if (balDelta > 0 || balDelta > bestTotalDelta + 4000) continue;
+
+            const qDeltaA = (inQB ? 1 : 0) - (inQA ? 1 : 0);
+            const qOverDelta =
+              qDeltaA !== 0
+                ? Math.max(0, qCounts[src] + qDeltaA - maxStudentsPerClass) +
+                  Math.max(0, qCounts[dst] - qDeltaA - maxStudentsPerClass) -
+                  (Math.max(0, qCounts[src] - maxStudentsPerClass) +
+                    Math.max(0, qCounts[dst] - maxStudentsPerClass))
+                : 0;
+            const hardDelta =
+              linkHardExcluding(idxB, src, idxA) -
+              linkHardExcluding(idxA, src, -1) +
+              (linkHardExcluding(idxA, dst, idxB) -
+                linkHardExcluding(idxB, dst, -1)) +
+              qOverDelta;
+            if (hardDelta > 0) continue;
+
+            const simDelta =
+              linkSimExcluding(idxB, src, idxA) -
+              linkSimExcluding(idxA, src, -1) +
+              (linkSimExcluding(idxA, dst, idxB) -
+                linkSimExcluding(idxB, dst, -1));
+            const totalDelta = balDelta + simDelta;
+            if (totalDelta < bestTotalDelta) {
+              bestTotalDelta = totalDelta;
+              bestAction = { type: 'swap', src, dst, srcPos, dstPos };
+            }
+          }
+        }
+      }
+    }
+
+    if (!bestAction) break;
+
+    if (bestAction.type === 'move') {
+      const [movedIdx] = bucketMemberIdxs[bestAction.src].splice(bestAction.srcPos, 1);
+      bucketMemberIdxs[bestAction.dst].push(movedIdx);
+      const [movedStu] = buckets[bestAction.src].splice(bestAction.srcPos, 1);
+      movedStu.assignedClass = bestAction.dst + 1;
+      buckets[bestAction.dst].push(movedStu);
+
+      ogCounts[sOgIdx[movedIdx]][bestAction.src]--;
+      ogCounts[sOgIdx[movedIdx]][bestAction.dst]++;
+      oCounts[sOriginIdx[movedIdx]][bestAction.src]--;
+      oCounts[sOriginIdx[movedIdx]][bestAction.dst]++;
+      gCounts[sGenderIdx[movedIdx]][bestAction.src]--;
+      gCounts[sGenderIdx[movedIdx]][bestAction.dst]++;
+      if (!sOutOfQuota[movedIdx]) {
+        qCounts[bestAction.src]--;
+        qCounts[bestAction.dst]++;
+      }
+    } else {
+      const idxA = bucketMemberIdxs[bestAction.src][bestAction.srcPos];
+      const idxB = bucketMemberIdxs[bestAction.dst][bestAction.dstPos];
+      bucketMemberIdxs[bestAction.src][bestAction.srcPos] = idxB;
+      bucketMemberIdxs[bestAction.dst][bestAction.dstPos] = idxA;
+
+      const stuA = buckets[bestAction.src][bestAction.srcPos];
+      const stuB = buckets[bestAction.dst][bestAction.dstPos];
+      stuA.assignedClass = bestAction.dst + 1;
+      stuB.assignedClass = bestAction.src + 1;
+      buckets[bestAction.src][bestAction.srcPos] = stuB;
+      buckets[bestAction.dst][bestAction.dstPos] = stuA;
+
+      ogCounts[sOgIdx[idxA]][bestAction.src]--;
+      ogCounts[sOgIdx[idxA]][bestAction.dst]++;
+      ogCounts[sOgIdx[idxB]][bestAction.dst]--;
+      ogCounts[sOgIdx[idxB]][bestAction.src]++;
+
+      oCounts[sOriginIdx[idxA]][bestAction.src]--;
+      oCounts[sOriginIdx[idxA]][bestAction.dst]++;
+      oCounts[sOriginIdx[idxB]][bestAction.dst]--;
+      oCounts[sOriginIdx[idxB]][bestAction.src]++;
+
+      gCounts[sGenderIdx[idxA]][bestAction.src]--;
+      gCounts[sGenderIdx[idxA]][bestAction.dst]++;
+      gCounts[sGenderIdx[idxB]][bestAction.dst]--;
+      gCounts[sGenderIdx[idxB]][bestAction.src]++;
+
+      if (!sOutOfQuota[idxA]) {
+        qCounts[bestAction.src]--;
+        qCounts[bestAction.dst]++;
+      }
+      if (!sOutOfQuota[idxB]) {
+        qCounts[bestAction.dst]--;
+        qCounts[bestAction.src]++;
+      }
+    }
+  }
 }
 
 /**
@@ -1479,6 +2125,7 @@ export function autoAssignClasses(
       maxStudentsPerClass,
       balanceTargets,
       togetherPartnersByStudentId,
+      allStudents,
       unitIdx,
     );
 
@@ -1487,6 +2134,13 @@ export function autoAssignClasses(
       buckets[chosenClassIdx].push(student);
     }
   }
+
+  rebalanceBuckets(
+    buckets,
+    maxStudentsPerClass,
+    togetherPartnersByStudentId,
+    allStudents,
+  );
 
   return cloned;
 }
@@ -1587,6 +2241,7 @@ export function autoAssignSingleClass(
       maxStudentsPerClass,
       balanceTargets,
       togetherPartnersByStudentId,
+      allStudents,
       unitIdx,
     );
 

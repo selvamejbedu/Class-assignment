@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -49,7 +49,11 @@ import { RoomGateway, type InviteRoomTarget } from './components/RoomGateway';
 import { SetupView } from './components/SetupView';
 import { ClassInputView } from './components/ClassInputView';
 import { GradeDashboardView } from './components/GradeDashboardView';
-import { ExportCenterView } from './components/ExportCenterView';
+const ExportCenterView = React.lazy(() =>
+  import('./components/ExportCenterView').then((m) => ({
+    default: m.ExportCenterView,
+  })),
+);
 import {
   AssignmentPlanModal,
   type PlanCreateStartMode,
@@ -123,6 +127,8 @@ function AppShell() {
   const prevExistedPlanIdRef = useRef<AssignmentPlanId | null>(null);
   const [roomLoading, setRoomLoading] = useState(false);
   const [roomDeleting, setRoomDeleting] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
   const [selectedClass, setSelectedClass] = useState<number>(1);
@@ -229,6 +235,24 @@ function AppShell() {
     }
   };
 
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  const requestWithUnsavedGuard = (action: () => void) => {
+    if (hasUnsavedChanges) {
+      setPendingLeaveAction(() => action);
+      return;
+    }
+    action();
+  };
+
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
@@ -291,6 +315,8 @@ function AppShell() {
         setActivePlanId('default');
         setPendingDeletePlan(null);
         setPlanModalState({ open: false, mode: 'create', editingPlan: null });
+        setHasUnsavedChanges(false);
+        setPendingLeaveAction(null);
       }
     });
     return () => unsub();
@@ -494,6 +520,8 @@ function AppShell() {
     setSelectedClass(1);
     setActiveTab(initialTab ?? (user?.isAnonymous ? 'input' : 'dashboard'));
     setMobileMenuOpen(false);
+    setHasUnsavedChanges(false);
+    setPendingLeaveAction(null);
     try {
       sessionStorage.setItem('sindong_active_room_id', roomId);
       if (window.location.search) {
@@ -531,6 +559,8 @@ function AppShell() {
     setPendingDeletePlan(null);
     setPlanModalState({ open: false, mode: 'create', editingPlan: null });
     setMobileMenuOpen(false);
+    setHasUnsavedChanges(false);
+    setPendingLeaveAction(null);
     try {
       sessionStorage.removeItem('sindong_active_room_id');
     } catch {
@@ -552,6 +582,8 @@ function AppShell() {
       setPendingDeletePlan(null);
       setPlanModalState({ open: false, mode: 'create', editingPlan: null });
       setMobileMenuOpen(false);
+      setHasUnsavedChanges(false);
+      setPendingLeaveAction(null);
       try {
         sessionStorage.removeItem('sindong_active_room_id');
       } catch {
@@ -883,7 +915,7 @@ function AppShell() {
             </div>
             <button
               type="button"
-              onClick={handleLeaveRoomView}
+              onClick={() => requestWithUnsavedGuard(handleLeaveRoomView)}
               className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
               title="다른 학년 방 전환"
             >
@@ -908,7 +940,7 @@ function AppShell() {
             <div className="mt-3 flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleLeaveRoomView}
+                onClick={() => requestWithUnsavedGuard(handleLeaveRoomView)}
                 className="flex-1 h-8 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
@@ -937,7 +969,11 @@ function AppShell() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  if (item.id !== activeTab) {
+                    requestWithUnsavedGuard(() => setActiveTab(item.id));
+                  }
+                }}
                 title={item.label}
                 className={`w-full flex items-center rounded-lg text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap relative ${
                   sidebarCollapsed ? 'justify-center h-10' : 'justify-between px-3 h-9'
@@ -986,8 +1022,11 @@ function AppShell() {
                     key={cNum}
                     type="button"
                     onClick={() => {
-                      setSelectedClass(cNum);
-                      setActiveTab('input');
+                      if (activeTab === 'input' && selectedClass === cNum) return;
+                      requestWithUnsavedGuard(() => {
+                        setSelectedClass(cNum);
+                        setActiveTab('input');
+                      });
                     }}
                     title={`${cNum}반${teacher ? ` (${teacher})` : ''} · ${sh?.students.length ?? 0}명`}
                     className={`w-full flex items-center rounded-lg text-xs transition-colors duration-150 cursor-pointer ${
@@ -1037,7 +1076,7 @@ function AppShell() {
           {sidebarCollapsed ? (
             <button
               type="button"
-              onClick={() => void signOutUser()}
+              onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
               className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer"
               title={
                 user.isAnonymous
@@ -1059,7 +1098,7 @@ function AppShell() {
               </div>
               <button
                 type="button"
-                onClick={() => void signOutUser()}
+                onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
                 className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer shrink-0"
                 title={user.isAnonymous ? '나가기' : '로그아웃'}
               >
@@ -1114,7 +1153,7 @@ function AppShell() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleLeaveRoomView}
+                  onClick={() => requestWithUnsavedGuard(handleLeaveRoomView)}
                   className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)]"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--color-primary)]" />
@@ -1145,9 +1184,12 @@ function AppShell() {
                     key={cNum}
                     type="button"
                     onClick={() => {
-                      setSelectedClass(cNum);
-                      setActiveTab('input');
                       setMobileMenuOpen(false);
+                      if (activeTab === 'input' && selectedClass === cNum) return;
+                      requestWithUnsavedGuard(() => {
+                        setSelectedClass(cNum);
+                        setActiveTab('input');
+                      });
                     }}
                     className={`w-full min-h-[40px] flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-colors duration-150 ${
                       isSelected
@@ -1188,7 +1230,7 @@ function AppShell() {
               </div>
               <button
                 type="button"
-                onClick={() => void signOutUser()}
+                onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
                 className="h-9 inline-flex items-center gap-1 px-2.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -1234,7 +1276,7 @@ function AppShell() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('export')}
+                    onClick={() => requestWithUnsavedGuard(() => setActiveTab('export'))}
                     className="hidden sm:inline text-xs font-semibold text-[var(--color-primary)] hover:underline whitespace-nowrap cursor-pointer"
                   >
                     출력센터
@@ -1269,6 +1311,7 @@ function AppShell() {
               onNotify={notify}
               onGoToInput={() => setActiveTab('input')}
               onDeleteRoom={handleDeleteActiveRoom}
+              onDirtyChange={setHasUnsavedChanges}
             />
           )}
 
@@ -1283,12 +1326,16 @@ function AppShell() {
               plans={plans}
               activePlanId={activePlanId}
               activePlan={activePlan}
-              onSelectPlan={handleSelectPlan}
+              onSelectPlan={(planId) => {
+                if (planId === activePlanId) return;
+                requestWithUnsavedGuard(() => handleSelectPlan(planId));
+              }}
               onRequestCreatePlan={handleOpenCreatePlan}
               onRequestEditPlan={handleOpenEditPlan}
               onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
               onSavePlanAssignments={handleSavePlanAssignments}
               onNotify={notify}
+              onDirtyChange={setHasUnsavedChanges}
               onGoToDashboard={(targetSubTab) => {
                 if (targetSubTab) {
                   setDashboardViewRequest((prev) => ({
@@ -1327,22 +1374,30 @@ function AppShell() {
           )}
 
           {activeTab === 'export' && effectiveRoom && (
-            <ExportCenterView
-              room={effectiveRoom}
-              sheets={effectiveSheets}
-              analysis={effectiveAnalysis}
-              plans={plans}
-              activePlanId={activePlanId}
-              activePlan={activePlan}
-              defaultNextClassCount={room.nextClassCount}
-              defaultMaxStudentsPerClass={room.maxStudentsPerClass}
-              onSelectPlan={handleSelectPlan}
-              onRequestCreatePlan={handleOpenCreatePlan}
-              onRequestEditPlan={handleOpenEditPlan}
-              onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
-              onNotify={notify}
-              onGoToTab={setActiveTab}
-            />
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-16 text-xs text-[var(--color-text-muted)]">
+                  출력센터를 불러오는 중입니다...
+                </div>
+              }
+            >
+              <ExportCenterView
+                room={effectiveRoom}
+                sheets={effectiveSheets}
+                analysis={effectiveAnalysis}
+                plans={plans}
+                activePlanId={activePlanId}
+                activePlan={activePlan}
+                defaultNextClassCount={room.nextClassCount}
+                defaultMaxStudentsPerClass={room.maxStudentsPerClass}
+                onSelectPlan={handleSelectPlan}
+                onRequestCreatePlan={handleOpenCreatePlan}
+                onRequestEditPlan={handleOpenEditPlan}
+                onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
+                onNotify={notify}
+                onGoToTab={setActiveTab}
+              />
+            </Suspense>
           )}
         </main>
 
@@ -1359,7 +1414,11 @@ function AppShell() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  if (item.id !== activeTab) {
+                    requestWithUnsavedGuard(() => setActiveTab(item.id));
+                  }
+                }}
                 className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-lg transition-colors duration-150 ${
                   active
                     ? 'text-[var(--color-primary)] font-semibold'
@@ -1402,7 +1461,7 @@ function AppShell() {
         }}
         onSubmitCreate={handleCreatePlan}
         onSubmitEdit={handleEditPlan}
-        onRequestDelete={(plan) => setPendingDeletePlan(plan)}
+        onRequestDelete={isRoomOwner ? (plan) => setPendingDeletePlan(plan) : undefined}
       />
 
       <ConfirmDialog
@@ -1419,6 +1478,22 @@ function AppShell() {
         onCancel={() => {
           if (!planBusy) setPendingDeletePlan(null);
         }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingLeaveAction)}
+        title="저장하지 않은 변경사항"
+        description="저장하지 않은 변경사항이 있습니다. 저장하지 않고 이동할까요?"
+        confirmLabel="저장하지 않고 이동"
+        cancelLabel="계속 작성"
+        tone="danger"
+        onConfirm={() => {
+          const action = pendingLeaveAction;
+          setPendingLeaveAction(null);
+          setHasUnsavedChanges(false);
+          action?.();
+        }}
+        onCancel={() => setPendingLeaveAction(null)}
       />
 
       {/* Status-Typed Notification Toast */}

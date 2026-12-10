@@ -60,7 +60,7 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[#0062CC] hover:bg-[#004FA6] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+              className="w-full h-10 inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
               화면 새로고침

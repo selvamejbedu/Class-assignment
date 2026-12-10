@@ -245,6 +245,11 @@ export function GradeDashboardView({
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [prevAssignmentSnapshot, setPrevAssignmentSnapshot] = useState<Record<string, number> | null>(null);
+
+  useEffect(() => {
+    setPrevAssignmentSnapshot(null);
+  }, [room.roomId, activePlanId]);
 
   // Fullscreen name-grid mode state
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -604,6 +609,7 @@ export function GradeDashboardView({
       onNotify('먼저 반별 학생 명부를 입력해 주세요.');
       return;
     }
+    const beforeSnapshot = extractAssignmentsMap(sheets);
     setBusy(true);
     try {
       const assignedSheets = autoAssignClasses(
@@ -613,6 +619,7 @@ export function GradeDashboardView({
       );
       if (activePlan) {
         await onSavePlanAssignments(activePlan, extractAssignmentsMap(assignedSheets));
+        setPrevAssignmentSnapshot(beforeSnapshot);
         onNotify(
           `[${activePlan.label}] 총 ${analysis.totalActive}명을 ${getNewClassRangeLabel(
             room.nextClassCount,
@@ -620,6 +627,7 @@ export function GradeDashboardView({
         );
       } else {
         await batchSaveAllClassSheets(room.roomId, assignedSheets, user);
+        setPrevAssignmentSnapshot(beforeSnapshot);
         onNotify(
           `총 ${analysis.totalActive}명을 ${getNewClassRangeLabel(
             room.nextClassCount,
@@ -629,6 +637,38 @@ export function GradeDashboardView({
     } catch (err) {
       onNotify(
         err instanceof Error ? `자동 편성 실패: ${err.message}` : '자동 편성에 실패했습니다.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndoAutoAssign = async () => {
+    if (!prevAssignmentSnapshot) return;
+    const snapshotToRestore = prevAssignmentSnapshot;
+    setBusy(true);
+    try {
+      if (activePlan) {
+        await onSavePlanAssignments(activePlan, snapshotToRestore);
+        onNotify(`[${activePlan.label}] 직전 자동 편성을 되돌렸습니다.`);
+      } else {
+        const restoredSheets: ClassSheet[] = sheets.map((sh) => ({
+          ...sh,
+          students: sh.students.map((s) => {
+            const cls = snapshotToRestore[s.id] ?? 0;
+            return {
+              ...s,
+              assignedClass: cls >= 1 && cls <= room.nextClassCount ? cls : 0,
+            };
+          }),
+        }));
+        await batchSaveAllClassSheets(room.roomId, restoredSheets, user);
+        onNotify('직전 자동 편성을 되돌렸습니다.');
+      }
+      setPrevAssignmentSnapshot(null);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? `되돌리기 실패: ${err.message}` : '되돌리기에 실패했습니다.',
       );
     } finally {
       setBusy(false);
@@ -1244,7 +1284,7 @@ export function GradeDashboardView({
                     ? 'font-bold text-amber-700 dark:text-amber-300'
                     : 'text-[var(--color-text-muted)]'
                 }`}
-                title={isTransfer ? `신배정반 ${newNum}번 (전출예정 맨 끝번호)` : `신배정반 ${newNum}번`}
+                title={isTransfer ? `편성반 ${newNum}번 (전출예정 맨 끝번호)` : `편성반 ${newNum}번`}
               >
                 {newNum}
               </span>
@@ -1838,6 +1878,18 @@ export function GradeDashboardView({
             <RotateCcw className="w-3.5 h-3.5" />
             초기화
           </button>
+          {prevAssignmentSnapshot !== null && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleUndoAutoAssign()}
+              title="방금 실행한 자동 편성을 이전 배정 상태로 되돌리기"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-40 text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              되돌리기
+            </button>
+          )}
           <button
             type="button"
             disabled={busy || analysis.totalActive === 0}
@@ -2753,8 +2805,8 @@ export function GradeDashboardView({
                                 title={
                                   assignedNewNum !== undefined
                                     ? isTransferStudent(student)
-                                      ? `신배정반 ${assignedNewNum}번 (전출예정 맨 끝번호)`
-                                      : `신배정반 ${assignedNewNum}번`
+                                      ? `편성반 ${assignedNewNum}번 (전출예정 맨 끝번호)`
+                                      : `편성반 ${assignedNewNum}번`
                                     : '미배정'
                                 }
                               >
@@ -3121,6 +3173,19 @@ export function GradeDashboardView({
                 <RotateCcw className="w-3 h-3" />
                 초기화
               </button>
+
+              {prevAssignmentSnapshot !== null && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleUndoAutoAssign()}
+                  title="방금 실행한 자동 편성을 이전 배정 상태로 되돌리기"
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-subtle)] disabled:opacity-40 text-2xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  되돌리기
+                </button>
+              )}
 
               <button
                 type="button"

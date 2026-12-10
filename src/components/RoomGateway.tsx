@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowRight,
+  ChevronDown,
   KeyRound,
   LogOut,
   Moon,
@@ -780,10 +781,14 @@ export function RoomGateway({
                     </h2>
 
                     <div>
-                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                      <label
+                        htmlFor="join-school-name"
+                        className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                      >
                         학교명
                       </label>
                       <input
+                        id="join-school-name"
                         ref={joinSchoolInputRef}
                         type="text"
                         maxLength={60}
@@ -800,10 +805,14 @@ export function RoomGateway({
 
                     <div className="grid grid-cols-2 gap-3.5">
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="join-academic-year"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           학년도
                         </label>
                         <input
+                          id="join-academic-year"
                           type="text"
                           inputMode="numeric"
                           value={joinYearText}
@@ -821,31 +830,46 @@ export function RoomGateway({
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="join-grade"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           학년
                         </label>
-                        <select
-                          value={joinGrade}
-                          onChange={(e) => {
-                            setJoinGrade(Number(e.target.value));
-                            setErrorMsg(null);
-                          }}
-                          className={inputClass}
-                        >
-                          {GRADE_OPTIONS.map((g) => (
-                            <option key={g} value={g}>
-                              {getGradeLabel(g)}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="relative">
+                          <select
+                            id="join-grade"
+                            value={joinGrade}
+                            onChange={(e) => {
+                              setJoinGrade(Number(e.target.value));
+                              setErrorMsg(null);
+                            }}
+                            className={`${inputClass} appearance-none pr-8 cursor-pointer`}
+                          >
+                            {GRADE_OPTIONS.map((g) => (
+                              <option
+                                key={g}
+                                value={g}
+                                className="bg-[var(--color-surface)] text-[var(--color-text-primary)]"
+                              >
+                                {getGradeLabel(g)}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-4 h-4 text-[var(--color-text-muted)] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                        </div>
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                      <label
+                        htmlFor="join-passcode"
+                        className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                      >
                         4자리 입장 코드
                       </label>
                       <input
+                        id="join-passcode"
                         ref={joinPasscodeInputRef}
                         type="text"
                         inputMode="numeric"
@@ -863,10 +887,14 @@ export function RoomGateway({
 
                     {!isGoogleUser && (
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="join-guest-name"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           선생님 성함 (선택)
                         </label>
                         <input
+                          id="join-guest-name"
                           type="text"
                           maxLength={30}
                           value={guestName}
@@ -880,7 +908,7 @@ export function RoomGateway({
                     <button
                       type="submit"
                       disabled={submitting || !joinSchoolName.trim() || joinPasscode.length !== 4}
-                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       {submitting ? '일치 여부 확인 중...' : '초대 방 입장하기'}
                       <ArrowRight className="w-4 h-4" />
@@ -892,7 +920,7 @@ export function RoomGateway({
                           type="button"
                           onClick={() => void handleGoogleSignIn()}
                           disabled={submitting}
-                          className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors duration-150 cursor-pointer"
+                          className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)] disabled:cursor-not-allowed transition-colors duration-150 cursor-pointer"
                         >
                           방 개설자이신가요? Google 계정으로 로그인
                         </button>
@@ -915,7 +943,7 @@ export function RoomGateway({
                       type="button"
                       disabled={submitting}
                       onClick={() => void handleGoogleSignIn()}
-                      className="mt-6 w-full h-11 inline-flex items-center justify-center gap-2.5 px-5 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                      className="mt-6 w-full h-11 inline-flex items-center justify-center gap-2.5 px-5 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       {submitting ? '로그인 확인 중...' : 'Google 계정으로 로그인'}
                     </button>
@@ -927,10 +955,14 @@ export function RoomGateway({
                     </h2>
 
                     <div>
-                      <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                      <label
+                        htmlFor="create-school-name"
+                        className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                      >
                         학교명
                       </label>
                       <input
+                        id="create-school-name"
                         type="text"
                         maxLength={60}
                         value={createSchoolName}
@@ -946,10 +978,14 @@ export function RoomGateway({
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="create-academic-year"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           학년도
                         </label>
                         <input
+                          id="create-academic-year"
                           type="text"
                           inputMode="numeric"
                           value={createYearText}
@@ -970,26 +1006,41 @@ export function RoomGateway({
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="create-grade"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           학년
                         </label>
-                        <select
-                          value={createGrade}
-                          onChange={(e) => setCreateGrade(Number(e.target.value))}
-                          className={inputClass}
-                        >
-                          {GRADE_OPTIONS.map((g) => (
-                            <option key={g} value={g}>
-                              {getGradeLabel(g)}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="relative">
+                          <select
+                            id="create-grade"
+                            value={createGrade}
+                            onChange={(e) => setCreateGrade(Number(e.target.value))}
+                            className={`${inputClass} appearance-none pr-8 cursor-pointer`}
+                          >
+                            {GRADE_OPTIONS.map((g) => (
+                              <option
+                                key={g}
+                                value={g}
+                                className="bg-[var(--color-surface)] text-[var(--color-text-primary)]"
+                              >
+                                {getGradeLabel(g)}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-4 h-4 text-[var(--color-text-muted)] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                        </div>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="create-passcode"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           4자리 입장 코드
                         </label>
                         <input
+                          id="create-passcode"
                           type="text"
                           inputMode="numeric"
                           maxLength={4}
@@ -1043,11 +1094,15 @@ export function RoomGateway({
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="create-max-students"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           최대정원
                         </label>
                         <div className="relative">
                           <input
+                            id="create-max-students"
                             type="text"
                             inputMode="numeric"
                             value={maxStudentsText}
@@ -1065,11 +1120,15 @@ export function RoomGateway({
                         </div>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="create-class-count"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           기존 학급 수
                         </label>
                         <div className="relative">
                           <input
+                            id="create-class-count"
                             type="text"
                             inputMode="numeric"
                             value={classCountText}
@@ -1095,11 +1154,15 @@ export function RoomGateway({
                         </div>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5">
+                        <label
+                          htmlFor="create-next-class-count"
+                          className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1.5"
+                        >
                           신학년도 학급 수
                         </label>
                         <div className="relative">
                           <input
+                            id="create-next-class-count"
                             type="text"
                             inputMode="numeric"
                             value={nextClassCountText}
@@ -1334,7 +1397,7 @@ export function RoomGateway({
                     <button
                       type="submit"
                       disabled={submitting || !createSchoolName.trim() || createPasscode.length !== 4}
-                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                       {submitting

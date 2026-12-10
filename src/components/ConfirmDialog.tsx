@@ -127,7 +127,7 @@ export function ConfirmDialog({
             className={`h-9 px-4 rounded-lg text-xs font-semibold text-white transition-colors duration-150 cursor-pointer ${
               tone === 'danger'
                 ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
-                : 'bg-[#0062CC] hover:bg-[#004FA6]'
+                : 'bg-[var(--color-primary-solid)] hover:bg-[var(--color-primary-solid-hover)]'
             }`}
           >
             {confirmLabel}

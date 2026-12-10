@@ -1,6 +1,6 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
-@custom-variant pointer-coarse (@media (hover: none), (pointer: coarse));
+@custom-variant pointer-coarse (@media (pointer: coarse));
 
 /* Gmarket Sans (Light 300 / Medium 400-500 / Bold 600-700) */
 @font-face {

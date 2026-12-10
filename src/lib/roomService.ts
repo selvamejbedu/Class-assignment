@@ -150,7 +150,7 @@ export class RoomAlreadyExistsError extends Error {
     super(
       isExistingMember
         ? '이미 개설하거나 참여 중인 학년 방입니다.'
-        : '동일한 학년도·학년·비밀번호로 이미 개설된 방이 있습니다.',
+        : '동일한 학년도·학년·입장 코드로 이미 개설된 방이 있습니다.',
     );
     this.name = 'RoomAlreadyExistsError';
     this.roomId = roomId;
@@ -176,7 +176,7 @@ function isPermissionOrExistsError(error: unknown): boolean {
 export async function createGradeRoom(input: CreateRoomInput, user: User): Promise<string> {
   const passcode = input.passcode.replace(/[^0-9]/g, '').slice(0, 4);
   if (!/^[0-9]{4}$/.test(passcode)) {
-    throw new Error('4자리 숫자 비밀번호를 입력해 주세요.');
+    throw new Error('4자리 숫자 입장 코드를 입력해 주세요.');
   }
 
   const academicYear = Math.min(2099, Math.max(2020, Math.floor(input.academicYear)));
@@ -187,7 +187,7 @@ export async function createGradeRoom(input: CreateRoomInput, user: User): Promi
 
   const schoolName = normalizeSchoolName(input.schoolName || '');
   if (!schoolName) {
-    throw new Error('초등학교 이름을 입력해 주세요.');
+    throw new Error('학교명을 입력해 주세요.');
   }
 
   const roomId = buildRoomId(academicYear, grade, passcode, schoolName);
@@ -350,7 +350,7 @@ export async function joinGradeRoom(
 ): Promise<{ roomId: string; ok: boolean; message?: string }> {
   const cleanSchool = normalizeSchoolName(schoolName);
   if (!cleanSchool) {
-    return { roomId: '', ok: false, message: '초등학교 이름을 입력해 주세요.' };
+    return { roomId: '', ok: false, message: '학교명을 입력해 주세요.' };
   }
 
   const cleanPass = passcode.replace(/[^0-9]/g, '').slice(0, 4);
@@ -439,7 +439,7 @@ export async function joinGradeRoom(
     return {
       roomId: '',
       ok: false,
-      message: '입력하신 초등학교 이름, 학년도, 학년 또는 4자리 코드가 일치하는 방을 찾을 수 없습니다.',
+      message: '입력하신 학교명, 학년도, 학년 또는 4자리 입장 코드가 일치하는 방을 찾을 수 없습니다.',
     };
   }
 
