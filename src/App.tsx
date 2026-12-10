@@ -1216,9 +1216,9 @@ function AppShell() {
               <span className="text-sm sm:text-base font-bold text-[var(--color-text-primary)] truncate">
                 {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
               </span>
-              {activePlan && (
+              {(activePlan || plans.length > 0) && (
                 <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--color-primary-soft)] text-[var(--color-primary)] text-xs font-semibold truncate max-w-[160px] sm:max-w-[220px]">
-                  {activePlan.label}
+                  {activePlan ? activePlan.label : `기본안 (${room.nextClassCount}학급)`}
                 </span>
               )}
             </div>

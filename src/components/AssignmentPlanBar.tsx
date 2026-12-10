@@ -84,12 +84,16 @@ export function AssignmentPlanBar({
               onClick={() => onSelectPlan('default')}
               className={`h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
                 activePlanId === 'default'
-                  ? 'bg-[var(--color-surface)] text-[var(--color-text-primary)] shadow-xs font-semibold'
+                  ? 'bg-[var(--color-primary-solid)] text-white shadow-xs font-semibold'
                   : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
               }`}
             >
               <span>기본안</span>
-              <span className="text-2xs font-mono-num text-[var(--color-text-muted)]">
+              <span
+                className={`text-2xs font-mono-num ${
+                  activePlanId === 'default' ? 'text-white/85' : 'text-[var(--color-text-muted)]'
+                }`}
+              >
                 {defaultNextClassCount}학급
               </span>
             </button>

@@ -2832,7 +2832,7 @@ export function GradeDashboardView({
                             : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
                         }`}
                       >
-                        {p.label} ({p.nextClassCount}학급)
+                        {!p.label.includes('학급') ? `${p.label} (${p.nextClassCount}학급)` : p.label}
                       </button>
                     );
                   })}
