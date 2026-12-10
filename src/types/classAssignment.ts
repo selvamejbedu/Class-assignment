@@ -96,6 +96,7 @@ export interface GradeRoom {
   considerationTags: string[];
   ownerId: string;
   ownerName: string;
+  activePlanId?: AssignmentPlanId;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

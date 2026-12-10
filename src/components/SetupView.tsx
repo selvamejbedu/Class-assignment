@@ -15,6 +15,8 @@ import {
 import {
   DEFAULT_CONSIDERATION_TAGS,
   getGradeLabel,
+  type AssignmentPlan,
+  type AssignmentPlanId,
   type ClassSheet,
   type GradeRoom,
 } from '../types/classAssignment';
@@ -26,6 +28,10 @@ interface SetupViewProps {
   room: GradeRoom;
   sheets: ClassSheet[];
   user: User;
+  plans: AssignmentPlan[];
+  activePlanId: AssignmentPlanId;
+  onRequestCreatePlan: () => void;
+  onRequestEditPlan: (plan: AssignmentPlan) => void;
   deletingRoom?: boolean;
   onNotify: (msg: string) => void;
   onGoToInput: () => void;
@@ -42,6 +48,10 @@ export function SetupView({
   room,
   sheets,
   user,
+  plans,
+  activePlanId,
+  onRequestCreatePlan,
+  onRequestEditPlan,
   deletingRoom = false,
   onNotify,
   onGoToInput,
@@ -310,7 +320,7 @@ export function SetupView({
       </div>
 
       {/* Room Passcode Sharing Strip */}
-      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3" data-guide="setup-invite">
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-sm text-[var(--color-text-primary)]">
           <span className="font-semibold">{room.schoolName}</span>
           <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
@@ -569,6 +579,65 @@ export function SetupView({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Emergency Assignment Plans Card */}
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4" data-guide="setup-plans">
+        <div
+          className={`flex items-center justify-between gap-2 ${
+            plans.length > 0 ? 'pb-3 border-b border-[var(--color-border-subtle)]' : ''
+          }`}
+        >
+          <h2 className="text-base font-bold text-[var(--color-text-primary)] font-mono-num">
+            비상 편성안 ({plans.length}/3)
+          </h2>
+          {plans.length < 3 && (
+            <button
+              type="button"
+              onClick={onRequestCreatePlan}
+              className="h-8 inline-flex items-center gap-1 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-xs font-semibold text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+              비상안 추가
+            </button>
+          )}
+        </div>
+
+        {plans.length > 0 && (
+          <div className="divide-y divide-[var(--color-border-subtle)]">
+            {plans.map((plan) => {
+              const isSelected = activePlanId === plan.planId;
+              return (
+                <div
+                  key={plan.planId}
+                  className="py-2.5 first:pt-3 last:pb-0.5 flex items-center justify-between gap-3"
+                >
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                    <span className="text-sm font-semibold text-[var(--color-text-primary)] truncate">
+                      {plan.label}
+                    </span>
+                    <span className="text-xs font-mono-num text-[var(--color-text-secondary)] whitespace-nowrap">
+                      · {plan.nextClassCount}학급 · 정원 {plan.maxStudentsPerClass}명
+                    </span>
+                    {isSelected && (
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--color-primary-soft)] text-[11px] font-semibold text-[var(--color-primary)] whitespace-nowrap">
+                        선택 중
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onRequestEditPlan(plan)}
+                    className="h-8 px-3 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    설정
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Owner-Only Management Card */}

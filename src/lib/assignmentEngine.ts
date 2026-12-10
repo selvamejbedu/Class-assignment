@@ -1208,45 +1208,76 @@ function computeUnitPriority(
   return maxP + (unit.length > 1 ? 90 + unit.length * 15 : 0);
 }
 
+interface BalanceTargets {
+  originMaxTarget: Record<number, number>;
+  originGenderMaxTarget: Record<string, number>;
+  totalInQuotaMaxTarget: number;
+  totalGenderMaxTarget: Record<Gender, number>;
+}
+
+function buildBalanceTargets(
+  allStudents: StudentRecord[],
+  nextClassCount: number,
+): BalanceTargets {
+  const safeClassCount = Math.max(1, nextClassCount);
+  const originCounts: Record<number, number> = {};
+  const originGenderCounts: Record<string, number> = {};
+  let totalInQuota = 0;
+  const totalGenderCounts: Record<Gender, number> = { 남: 0, 여: 0 };
+
+  for (const s of allStudents) {
+    originCounts[s.currentClass] = (originCounts[s.currentClass] || 0) + 1;
+    const ogKey = `${s.currentClass}_${s.gender}`;
+    originGenderCounts[ogKey] = (originGenderCounts[ogKey] || 0) + 1;
+    if (!s.isOutOfQuota) totalInQuota++;
+    totalGenderCounts[s.gender] = (totalGenderCounts[s.gender] || 0) + 1;
+  }
+
+  const originMaxTarget: Record<number, number> = {};
+  for (const [clsStr, cnt] of Object.entries(originCounts)) {
+    originMaxTarget[Number(clsStr)] = Math.ceil(cnt / safeClassCount);
+  }
+
+  const originGenderMaxTarget: Record<string, number> = {};
+  for (const [ogKey, cnt] of Object.entries(originGenderCounts)) {
+    originGenderMaxTarget[ogKey] = Math.ceil(cnt / safeClassCount);
+  }
+
+  return {
+    originMaxTarget,
+    originGenderMaxTarget,
+    totalInQuotaMaxTarget: Math.ceil(totalInQuota / safeClassCount),
+    totalGenderMaxTarget: {
+      남: Math.ceil(totalGenderCounts['남'] / safeClassCount),
+      여: Math.ceil(totalGenderCounts['여'] / safeClassCount),
+    },
+  };
+}
+
 /**
- * Sorts units in descending priority order while shuffling units that share an
- * equal or near-equal (±5) priority score using a fresh random key.
+ * Sorts units in descending priority order while shuffling units that share
+ * the exact same priority score using a fresh random key.
  */
 function sortUnitsWithRandomTieBreak(
   units: StudentRecord[][],
   nameCounts: Record<string, number>,
   exactSimilarIds: Set<string>,
 ): StudentRecord[][] {
-  const decorated = units.map((unit) => ({
-    unit,
-    priority: computeUnitPriority(unit, nameCounts, exactSimilarIds),
-    rand: Math.random(),
-  }));
-
-  decorated.sort((a, b) => b.priority - a.priority || a.rand - b.rand);
-
-  const result: StudentRecord[][] = [];
-  let i = 0;
-  while (i < decorated.length) {
-    const bandAnchor = decorated[i].priority;
-    let j = i + 1;
-    while (j < decorated.length && bandAnchor - decorated[j].priority <= 5) {
-      j++;
-    }
-    const band = decorated.slice(i, j).sort((a, b) => a.rand - b.rand);
-    for (const item of band) {
-      result.push(item.unit);
-    }
-    i = j;
-  }
-
-  return result;
+  return units
+    .map((unit) => ({
+      unit,
+      priority: computeUnitPriority(unit, nameCounts, exactSimilarIds),
+      rand: Math.random(),
+    }))
+    .sort((a, b) => b.priority - a.priority || a.rand - b.rand)
+    .map((item) => item.unit);
 }
 
 function evaluateUnitPlacementCost(
   unit: StudentRecord[],
   existingMembers: StudentRecord[],
   maxStudentsPerClass: number,
+  balanceTargets: BalanceTargets,
   togetherPartnersByStudentId?: Record<string, StudentRecord[]>,
 ): number {
   const unitIds = new Set(unit.map((s) => s.id));
@@ -1259,13 +1290,9 @@ function evaluateUnitPlacementCost(
       (togetherPartnersByStudentId?.[s.id] ?? []).map((p) => p.id),
     );
 
-    // Hard penalties
+    // 1. Hard penalties (must never be violated if avoidable)
     if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
       cost += 50000;
-    }
-    // Homonym conflict
-    if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
-      cost += 20000;
     }
     // Separation / twin conflict (bidirectional check)
     const hasSepConflict = simMembers.some(
@@ -1276,7 +1303,10 @@ function evaluateUnitPlacementCost(
     if (hasSepConflict) {
       cost += 30000;
     }
-
+    // Homonym conflict
+    if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
+      cost += 20000;
+    }
     // Implicit twin separation (skip members of the same together unit)
     if (s.considerations.includes('쌍둥이')) {
       const hasLikelyTwin = simMembers.some(
@@ -1293,7 +1323,13 @@ function evaluateUnitPlacementCost(
       }
     }
 
-    // Phonetic similar name dispersion (skip members of the same together unit)
+    const sameGenderCount = simMembers.filter((m) => m.gender === s.gender).length;
+    const sameOriginCount = simMembers.filter((m) => m.currentClass === s.currentClass).length;
+    const sameOriginGenderCount = simMembers.filter(
+      (m) => m.currentClass === s.currentClass && m.gender === s.gender,
+    ).length;
+
+    // 2. Strong compliance penalties (similar names + origin/gender target caps)
     for (const m of simMembers) {
       if (unitIds.has(m.id) || partnerIds.has(m.id)) continue;
       const sim = compareKoreanNameSimilarity(s.name, m.name);
@@ -1302,29 +1338,50 @@ function evaluateUnitPlacementCost(
       }
     }
 
-    // Soft balance terms (use quota count for in-quota headcount fairness)
-    cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 120;
-    if (s.isOutOfQuota) {
-      const outOfQuotaCount = simMembers.filter((m) => m.isOutOfQuota).length;
-      cost += outOfQuotaCount * 220;
+    const originGenderTarget =
+      balanceTargets.originGenderMaxTarget[`${s.currentClass}_${s.gender}`];
+    if (originGenderTarget !== undefined && sameOriginGenderCount + 1 > originGenderTarget) {
+      cost += 3500;
     }
 
-    const sameGenderCount = simMembers.filter((m) => m.gender === s.gender).length;
-    cost += sameGenderCount * 95;
+    const originTarget = balanceTargets.originMaxTarget[s.currentClass];
+    if (originTarget !== undefined && sameOriginCount + 1 > originTarget) {
+      cost += 2500;
+    }
 
-    const sameOriginCount = simMembers.filter((m) => m.currentClass === s.currentClass).length;
-    cost += sameOriginCount * 18;
+    if (!s.isOutOfQuota && quotaMembers + 1 > balanceTargets.totalInQuotaMaxTarget) {
+      cost += 1500;
+    }
+    if (sameGenderCount + 1 > balanceTargets.totalGenderMaxTarget[s.gender]) {
+      cost += 1500;
+    }
 
-    // Distribute 전출예정 students evenly across new classes so actual transfers keep classes balanced
+    // 3. Soft balance terms
+    cost += sameOriginGenderCount * 320;
+    cost += sameOriginCount * 260;
+
     if (isTransferStudent(s)) {
       const sameTransferCount = simMembers.filter((m) => isTransferStudent(m)).length;
       cost += sameTransferCount * 240;
     }
 
+    if (s.isOutOfQuota) {
+      const outOfQuotaCount = simMembers.filter((m) => m.isOutOfQuota).length;
+      cost += outOfQuotaCount * 220;
+    }
+
+    cost += (s.isOutOfQuota ? simMembers.length : quotaMembers) * 180;
+    cost += sameGenderCount * 160;
+
     // Distribute consideration tags evenly
     for (const tag of s.considerations) {
       const sameTagCount = simMembers.filter((m) => m.considerations.includes(tag)).length;
-      const weight = tag === '특수학급' ? 500 : tag === '폭력성' || tag === '생활지도' ? 220 : 85;
+      const weight =
+        tag === '특수학급'
+          ? 600
+          : tag === '폭력성' || tag === '생활지도'
+            ? 220
+            : 85;
       cost += sameTagCount * weight;
     }
 
@@ -1339,6 +1396,7 @@ function pickBalancedTargetClass(
   buckets: StudentRecord[][],
   nextClassCount: number,
   maxStudentsPerClass: number,
+  balanceTargets: BalanceTargets,
   togetherPartnersByStudentId: Record<string, StudentRecord[]>,
   fallbackIdx: number,
 ): number {
@@ -1350,16 +1408,16 @@ function pickBalancedTargetClass(
       unit,
       buckets[c],
       maxStudentsPerClass,
+      balanceTargets,
       togetherPartnersByStudentId,
     );
     costs[c] = cost;
     if (cost < minCost) minCost = cost;
   }
 
-  const tolerance = minCost >= 10000 ? 0 : 18;
   const candidates: number[] = [];
   for (let c = 0; c < nextClassCount; c++) {
-    if (costs[c] <= minCost + tolerance) {
+    if (costs[c] === minCost) {
       candidates.push(c);
     }
   }
@@ -1372,7 +1430,7 @@ function pickBalancedTargetClass(
  * Automatic Balanced Class Assignment Algorithm
  * Balances:
  * 1. Total headcount & max quota
- * 2. Male/Female ratio per class
+ * 2. Male/Female ratio per class & per origin class (양식 3 교차 집계표 균등)
  * 3. Zero same-class homonyms & Korean phonetic similar-name dispersion
  * 4. Zero same-class separation/twin targets
  * 5. Always assigns connected 함께배정 groups into the same class
@@ -1402,6 +1460,7 @@ export function autoAssignClasses(
     if (nameCounts[clean] > 1) homonymNames.add(clean);
   });
 
+  const balanceTargets = buildBalanceTargets(allStudents, nextClassCount);
   const exactSimilarIds = buildExactSimilarIdSet(allStudents);
   const { components: rawUnits, togetherPartnersByStudentId } = buildTogetherComponents(
     allStudents,
@@ -1418,6 +1477,7 @@ export function autoAssignClasses(
       buckets,
       nextClassCount,
       maxStudentsPerClass,
+      balanceTargets,
       togetherPartnersByStudentId,
       unitIdx,
     );
@@ -1469,6 +1529,7 @@ export function autoAssignSingleClass(
     if (nameCounts[clean] > 1) homonymNames.add(clean);
   });
 
+  const balanceTargets = buildBalanceTargets(allStudents, nextClassCount);
   const exactSimilarIds = buildExactSimilarIdSet(allStudents);
   const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
   for (const s of allStudents) {
@@ -1524,6 +1585,7 @@ export function autoAssignSingleClass(
       buckets,
       nextClassCount,
       maxStudentsPerClass,
+      balanceTargets,
       togetherPartnersByStudentId,
       unitIdx,
     );

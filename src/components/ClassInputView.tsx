@@ -63,7 +63,7 @@ interface ClassInputViewProps {
     nextAssignments: Record<string, number>,
   ) => Promise<void>;
   onNotify: (msg: string) => void;
-  onGoToDashboard: () => void;
+  onGoToDashboard: (targetSubTab?: 'board' | 'originTable') => void;
 }
 
 const STATUS_LABEL: Record<ClassStatus, string> = {
@@ -177,6 +177,8 @@ export function ClassInputView({
   } | null>(null);
   const [pendingSaveStatus, setPendingSaveStatus] = useState<ClassStatus | null>(null);
   const [confirmCompleteOpen, setConfirmCompleteOpen] = useState(false);
+  const [confirmNavOpen, setConfirmNavOpen] = useState(false);
+  const [rememberNavPref, setRememberNavPref] = useState(false);
   const [pendingExcelImport, setPendingExcelImport] = useState<{
     fileName: string;
     students: StudentRecord[];
@@ -1024,6 +1026,14 @@ export function ClassInputView({
       setHasRemoteUpdate(false);
       if (targetStatus === 'completed') {
         onNotify(`${selectedClass}반(${validStudents.length}명) 최종 완료했습니다.`);
+        const pref = localStorage.getItem('class_assign_post_complete_nav_v1') || 'ask';
+        if (pref === 'move') {
+          onGoToDashboard('originTable');
+        } else if (pref === 'stay') {
+          // stay
+        } else {
+          setConfirmNavOpen(true);
+        }
       } else {
         onNotify(`${selectedClass}반(${validStudents.length}명) 명부를 저장했습니다.`);
       }
@@ -1456,7 +1466,7 @@ export function ClassInputView({
           </div>
           <button
             type="button"
-            onClick={onGoToDashboard}
+            onClick={() => onGoToDashboard('originTable')}
             className="text-amber-800 dark:text-amber-200 font-semibold hover:underline whitespace-nowrap shrink-0 cursor-pointer"
           >
             현황판 확인 →
@@ -1470,19 +1480,36 @@ export function ClassInputView({
           <div className="px-4 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] flex flex-wrap items-center justify-between gap-2 text-2xs">
             <div className="flex flex-wrap items-center gap-1.5">
               {plans.length > 0 && (
-                <select
-                  aria-label="편성안 선택"
-                  value={activePlanId}
-                  onChange={(e) => onSelectPlan(e.target.value as AssignmentPlanId)}
-                  className="h-7 px-2 rounded-md bg-[var(--color-surface)] border border-[var(--color-border)] text-2xs font-semibold text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40 cursor-pointer mr-1"
-                >
-                  <option value="default">기본안 ({room.nextClassCount}학급)</option>
-                  {plans.map((p) => (
-                    <option key={p.planId} value={p.planId}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="inline-flex items-center gap-1 bg-[var(--color-surface)] p-0.5 rounded-lg border border-[var(--color-border)] mr-1">
+                  <button
+                    type="button"
+                    onClick={() => onSelectPlan('default')}
+                    className={`h-6 px-2 rounded text-2xs font-medium transition-colors cursor-pointer ${
+                      activePlanId === 'default'
+                        ? 'bg-[var(--color-primary-solid)] text-white font-semibold'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    기본안 ({room.nextClassCount}학급)
+                  </button>
+                  {plans.map((p) => {
+                    const isSelected = activePlanId === p.planId;
+                    return (
+                      <button
+                        key={p.planId}
+                        type="button"
+                        onClick={() => onSelectPlan(p.planId)}
+                        className={`h-6 px-2 rounded text-2xs font-medium transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--color-primary-solid)] text-white font-semibold'
+                            : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
 
               <button
@@ -2659,6 +2686,35 @@ export function ClassInputView({
         confirmLabel={`${selectedClass}반 초기화`}
         onConfirm={() => void handleResetClassStudents()}
         onCancel={() => setConfirmResetClassOpen(false)}
+      />
+
+      {/* Post-Complete Navigation Confirm */}
+      <ConfirmDialog
+        open={confirmNavOpen}
+        title="최종 완료되었습니다"
+        description="학년현황판 - 기존 반별 표로 이동하겠습니까?"
+        checkboxLabel="다음부터 묻지 않고 이 선택 기억"
+        checkboxChecked={rememberNavPref}
+        onCheckboxChange={setRememberNavPref}
+        cancelLabel="머무르기"
+        confirmLabel="이동하기"
+        onConfirm={() => {
+          if (rememberNavPref) {
+            try {
+              localStorage.setItem('class_assign_post_complete_nav_v1', 'move');
+            } catch {}
+          }
+          setConfirmNavOpen(false);
+          onGoToDashboard('originTable');
+        }}
+        onCancel={() => {
+          if (rememberNavPref) {
+            try {
+              localStorage.setItem('class_assign_post_complete_nav_v1', 'stay');
+            } catch {}
+          }
+          setConfirmNavOpen(false);
+        }}
       />
     </div>
   );

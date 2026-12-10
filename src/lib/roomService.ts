@@ -21,6 +21,7 @@ import {
   hasTransferNote,
   isTransferTag,
   type AssignmentPlan,
+  type AssignmentPlanId,
   type AssignmentPlanSlotId,
   type ClassSheet,
   type GradeRoom,
@@ -134,6 +135,11 @@ export interface CreateRoomInput {
   nextClassCount: number;
   homeroomTeachers: string[];
   considerationTags?: string[];
+  initialPlans?: Array<{
+    label: string;
+    nextClassCount: number;
+    maxStudentsPerClass: number;
+  }>;
 }
 
 export class RoomAlreadyExistsError extends Error {
@@ -288,10 +294,50 @@ export async function createGradeRoom(input: CreateRoomInput, user: User): Promi
 
   try {
     await classesBatch.commit();
-    return roomId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}/classes`);
   }
+
+  // Batch 3: Create initial emergency assignment plans (up to 3 slots) if requested
+  const initialPlans = (input.initialPlans ?? []).slice(0, ASSIGNMENT_PLAN_SLOTS.length);
+  if (initialPlans.length > 0) {
+    const plansBatch = writeBatch(db);
+    const planNow = serverTimestamp();
+
+    initialPlans.forEach((p, idx) => {
+      const slotId = ASSIGNMENT_PLAN_SLOTS[idx];
+      const rawNext = Number.isFinite(p.nextClassCount)
+        ? Math.floor(p.nextClassCount)
+        : nextClassCount;
+      const rawMax = Number.isFinite(p.maxStudentsPerClass)
+        ? Math.floor(p.maxStudentsPerClass)
+        : maxStudentsPerClass;
+      const planNextClassCount = Math.min(12, Math.max(1, rawNext));
+      const planMaxStudents = Math.min(45, Math.max(1, rawMax));
+      const planLabel =
+        clampString(p.label, 40) || `${idx + 1}안 (${planNextClassCount}학급)`;
+
+      plansBatch.set(doc(db, 'rooms', roomId, 'plans', slotId), {
+        planId: slotId,
+        roomId,
+        label: planLabel,
+        nextClassCount: planNextClassCount,
+        maxStudentsPerClass: planMaxStudents,
+        assignments: {},
+        updatedBy: user.uid,
+        updatedByName: displayName,
+        updatedAt: planNow,
+      });
+    });
+
+    try {
+      await plansBatch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `rooms/${roomId}/plans`);
+    }
+  }
+
+  return roomId;
 }
 
 export async function joinGradeRoom(
@@ -1015,3 +1061,19 @@ export async function deleteGradeRoom(roomId: string, user: User): Promise<void>
     handleFirestoreError(error, OperationType.DELETE, `rooms/${roomId}`);
   }
 }
+
+export async function updateRoomActivePlan(
+  roomId: string,
+  activePlanId: AssignmentPlanId,
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'rooms', roomId), {
+      activePlanId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomId}`);
+    throw error;
+  }
+}
+

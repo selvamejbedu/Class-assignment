@@ -56,6 +56,7 @@ interface GradeDashboardViewProps {
   ) => Promise<void>;
   onNotify: (msg: string) => void;
   onJumpToClass: (classNumber: number) => void;
+  viewRequest?: { tab: 'board' | 'originTable'; seq: number } | null;
 }
 
 type BoardViewStyle = 'byOrigin' | 'byName' | 'byGender';
@@ -216,8 +217,17 @@ export function GradeDashboardView({
   onSavePlanAssignments,
   onNotify,
   onJumpToClass,
+  viewRequest,
 }: GradeDashboardViewProps) {
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('board');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
+    () => viewRequest?.tab ?? (user.isAnonymous ? 'originTable' : 'board')
+  );
+
+  useEffect(() => {
+    if (viewRequest?.tab) {
+      setWorkspaceTab(viewRequest.tab);
+    }
+  }, [viewRequest?.seq]);
   const [boardViewStyle, setBoardViewStyle] = useState<BoardViewStyle>('byOrigin');
   const [boardColumnsMode, setBoardColumnsMode] = useState<BoardColumnsMode>(() =>
     loadSavedBoardColumnsMode(),
@@ -1004,17 +1014,29 @@ export function GradeDashboardView({
 
     if (typeof ResizeObserver === 'undefined') return;
     let lastWidth = Math.round(activeContainer.getBoundingClientRect().width);
+    let rafId: number | null = null;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
       const nextWidth = Math.round(entry.contentRect.width);
       if (nextWidth !== lastWidth) {
         lastWidth = nextWidth;
-        syncBoardGroupHeights(activeContainer);
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+        }
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          syncBoardGroupHeights(activeContainer);
+        });
       }
     });
     observer.observe(activeContainer);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, [
     isFullscreen,
     workspaceTab,
@@ -2785,19 +2807,36 @@ export function GradeDashboardView({
               </h2>
 
               {plans.length > 0 && (
-                <select
-                  aria-label="전체 화면 편성안 선택"
-                  value={activePlanId}
-                  onChange={(e) => onSelectPlan(e.target.value as AssignmentPlanId)}
-                  className="h-7 px-2 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border)] text-2xs font-semibold text-[var(--color-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/40 cursor-pointer shrink-0"
-                >
-                  <option value="default">기본안 ({defaultNextClassCount}학급)</option>
-                  {plans.map((p) => (
-                    <option key={p.planId} value={p.planId}>
-                      {p.label} ({p.nextClassCount}학급)
-                    </option>
-                  ))}
-                </select>
+                <div className="inline-flex items-center gap-1 bg-[var(--color-bg-canvas)] p-0.5 rounded-lg border border-[var(--color-border)] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onSelectPlan('default')}
+                    className={`h-6 px-2 rounded text-2xs font-medium transition-colors cursor-pointer ${
+                      activePlanId === 'default'
+                        ? 'bg-[var(--color-primary-solid)] text-white font-semibold'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                    }`}
+                  >
+                    기본안 ({defaultNextClassCount}학급)
+                  </button>
+                  {plans.map((p) => {
+                    const isSelected = activePlanId === p.planId;
+                    return (
+                      <button
+                        key={p.planId}
+                        type="button"
+                        onClick={() => onSelectPlan(p.planId)}
+                        className={`h-6 px-2 rounded text-2xs font-medium transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--color-primary-solid)] text-white font-semibold'
+                            : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                        }`}
+                      >
+                        {p.label} ({p.nextClassCount}학급)
+                      </button>
+                    );
+                  })}
+                </div>
               )}
 
               <div className="hidden xl:flex items-center gap-2 text-2xs font-mono-num text-[var(--color-text-secondary)] whitespace-nowrap shrink-0">

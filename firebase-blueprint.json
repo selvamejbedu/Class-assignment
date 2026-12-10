@@ -66,6 +66,11 @@
           "maxLength": 60,
           "description": "방 생성자 이름"
         },
+        "activePlanId": {
+          "type": "string",
+          "enum": ["default", "plan_1", "plan_2", "plan_3"],
+          "description": "현재 활성화된 편성안 ID"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -13,6 +13,9 @@ interface ConfirmDialogProps {
   onConfirm: () => void;
   onSecondary?: () => void;
   onCancel: () => void;
+  checkboxLabel?: string;
+  checkboxChecked?: boolean;
+  onCheckboxChange?: (checked: boolean) => void;
 }
 
 export function ConfirmDialog({
@@ -27,6 +30,9 @@ export function ConfirmDialog({
   onConfirm,
   onSecondary,
   onCancel,
+  checkboxLabel,
+  checkboxChecked = false,
+  onCheckboxChange,
 }: ConfirmDialogProps) {
   useEffect(() => {
     if (!open) return;
@@ -79,6 +85,20 @@ export function ConfirmDialog({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {checkboxLabel && (
+          <label className="flex items-center gap-2 cursor-pointer pt-1 select-none">
+            <input
+              type="checkbox"
+              checked={checkboxChecked}
+              onChange={(e) => onCheckboxChange?.(e.target.checked)}
+              className="w-4 h-4 rounded text-[var(--color-primary)] focus:ring-[var(--color-primary)] border-[var(--color-border)] cursor-pointer"
+            />
+            <span className="text-xs text-[var(--color-text-secondary)] font-medium">
+              {checkboxLabel}
+            </span>
+          </label>
+        )}
 
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button

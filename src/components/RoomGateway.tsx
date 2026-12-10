@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowRight,
+  HelpCircle,
   KeyRound,
   LogOut,
   Moon,
@@ -10,6 +11,7 @@ import {
   Sun,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_CONSIDERATION_TAGS,
@@ -52,6 +54,15 @@ interface RoomGatewayProps {
   onToggleDarkMode: () => void;
   onEnterRoom: (roomId: string, initialTab?: WorkspaceTab) => void;
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
+  onOpenGuide?: () => void;
+}
+
+interface DraftInitialPlan {
+  id: string;
+  label: string;
+  labelEdited: boolean;
+  nextClassCountText: string;
+  maxStudentsText: string;
 }
 
 function clampInt(raw: string, min: number, max: number, fallback: number): number {
@@ -70,6 +81,7 @@ export function RoomGateway({
   onToggleDarkMode,
   onEnterRoom,
   onNotify,
+  onOpenGuide,
 }: RoomGatewayProps) {
   const currentYear = new Date().getFullYear();
   const isGoogleUser = Boolean(user && !user.isAnonymous);
@@ -106,6 +118,7 @@ export function RoomGateway({
   const [classCountText, setClassCountText] = useState<string>('4');
   const [nextClassCountText, setNextClassCountText] = useState<string>('4');
   const [teachers, setTeachers] = useState<string[]>(['', '', '', '', '', '']);
+  const [initialPlans, setInitialPlans] = useState<DraftInitialPlan[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -162,6 +175,8 @@ export function RoomGateway({
     '';
 
   const parsedClassCount = clampInt(classCountText, 1, 12, 4);
+  const parsedNextClassCount = clampInt(nextClassCountText, 1, 12, parsedClassCount);
+  const parsedMaxStudents = clampInt(maxStudentsText, 1, 45, 25);
   const parsedCreateYear = clampInt(createYearText, 2020, 2099, currentYear);
   const normalizedCreateSchool = normalizeSchoolName(createSchoolName);
   const candidateRoomId =
@@ -341,6 +356,15 @@ export function RoomGateway({
         { length: classCount },
         (_, idx) => teachers[idx]?.trim() || '',
       );
+      const preparedInitialPlans = initialPlans.map((p, idx) => {
+        const planNextCount = clampInt(p.nextClassCountText, 1, 12, nextClassCount);
+        const planMaxStudents = clampInt(p.maxStudentsText, 1, 45, maxStudents);
+        return {
+          label: p.label.trim().slice(0, 40) || `${idx + 1}안 (${planNextCount}학급)`,
+          nextClassCount: planNextCount,
+          maxStudentsPerClass: planMaxStudents,
+        };
+      });
       const roomId = await createGradeRoom(
         {
           schoolName: cleanedSchoolName,
@@ -352,6 +376,7 @@ export function RoomGateway({
           nextClassCount,
           homeroomTeachers: activeTeachers,
           considerationTags: DEFAULT_CONSIDERATION_TAGS,
+          initialPlans: preparedInitialPlans.length > 0 ? preparedInitialPlans : undefined,
         },
         user,
       );
@@ -412,6 +437,43 @@ export function RoomGateway({
     });
   };
 
+  const handleAddInitialPlan = () => {
+    setInitialPlans((prev) => {
+      if (prev.length >= 3) return prev;
+      const nextIndex = prev.length;
+      const suggestedCount =
+        nextIndex === 0
+          ? parsedNextClassCount === 1
+            ? 2
+            : Math.max(1, parsedNextClassCount - 1)
+          : nextIndex === 1
+            ? Math.min(12, parsedNextClassCount + 1)
+            : parsedNextClassCount;
+      return [
+        ...prev,
+        {
+          id: `draft_plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: `${nextIndex + 1}안 (${suggestedCount}학급)`,
+          labelEdited: false,
+          nextClassCountText: String(suggestedCount),
+          maxStudentsText: String(parsedMaxStudents),
+        },
+      ];
+    });
+  };
+
+  const handleRemoveInitialPlan = (planId: string) => {
+    setInitialPlans((prev) =>
+      prev
+        .filter((p) => p.id !== planId)
+        .map((p, idx) => {
+          if (p.labelEdited) return p;
+          const cnt = clampInt(p.nextClassCountText, 1, 12, parsedNextClassCount);
+          return { ...p, label: `${idx + 1}안 (${cnt}학급)` };
+        }),
+    );
+  };
+
   const handleConfirmRoomAction = async () => {
     if (!user || !pendingRoomAction) return;
     const { room: target, action } = pendingRoomAction;
@@ -470,6 +532,17 @@ export function RoomGateway({
           </div>
 
           <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+            {onOpenGuide && (
+              <button
+                type="button"
+                onClick={onOpenGuide}
+                className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
+                title="화면 가이드"
+                aria-label="화면 가이드"
+              >
+                <HelpCircle className="w-4 h-4 text-[var(--color-primary)]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleDarkMode}
@@ -531,7 +604,7 @@ export function RoomGateway({
 
             {/* Owned & Joined Rooms list */}
             {user && (
-              <div className="mt-7 pt-5 border-t border-[var(--color-border-subtle)]">
+              <div className="mt-7 pt-5 border-t border-[var(--color-border-subtle)]" data-guide="gateway-rooms">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-semibold text-[var(--color-text-primary)]">
                     {isGoogleUser ? '내 학년 방' : '참여한 학년 방'}
@@ -640,9 +713,9 @@ export function RoomGateway({
                 <div className="h-10 w-full bg-[var(--color-surface-subtle)] rounded-lg" />
               </div>
             ) : (
-              <div className="max-w-lg mx-auto w-full">
+              <div className="max-w-lg mx-auto w-full" data-guide="gateway-form">
                 {/* Segmented Control */}
-                <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] mb-6">
+                <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] mb-6" data-guide="gateway-tabs">
                   <button
                     type="button"
                     onClick={() => {
@@ -1097,6 +1170,179 @@ export function RoomGateway({
                           </div>
                         ))}
                       </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-[var(--color-text-secondary)]">
+                          비상 편성안 (선택)
+                        </label>
+                        {initialPlans.length < 3 && (
+                          <button
+                            type="button"
+                            onClick={handleAddInitialPlan}
+                            className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            추가
+                          </button>
+                        )}
+                      </div>
+
+                      {initialPlans.length > 0 && (
+                        <div className="mt-2 space-y-2">
+                          {initialPlans.map((plan, idx) => (
+                            <div key={plan.id} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={40}
+                                value={plan.label}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setInitialPlans((prev) =>
+                                    prev.map((item) =>
+                                      item.id === plan.id
+                                        ? { ...item, label: val, labelEdited: true }
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                onBlur={() => {
+                                  const cnt = clampInt(
+                                    plan.nextClassCountText,
+                                    1,
+                                    12,
+                                    parsedNextClassCount,
+                                  );
+                                  if (!plan.label.trim()) {
+                                    setInitialPlans((prev) =>
+                                      prev.map((item, i) =>
+                                        item.id === plan.id
+                                          ? {
+                                              ...item,
+                                              label: `${i + 1}안 (${cnt}학급)`,
+                                              labelEdited: false,
+                                            }
+                                          : item,
+                                      ),
+                                    );
+                                  }
+                                }}
+                                aria-label={`비상 편성안 ${idx + 1} 이름`}
+                                placeholder={`${idx + 1}안`}
+                                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150"
+                              />
+
+                              <div className="relative w-[4.75rem] shrink-0">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={plan.nextClassCountText}
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                      .replace(/[^0-9]/g, '')
+                                      .slice(0, 2);
+                                    const parsed = Number.parseInt(raw, 10);
+                                    setInitialPlans((prev) =>
+                                      prev.map((item, i) => {
+                                        if (item.id !== plan.id) return item;
+                                        const nextLabel =
+                                          !item.labelEdited &&
+                                          Number.isFinite(parsed) &&
+                                          parsed >= 1 &&
+                                          parsed <= 12
+                                            ? `${i + 1}안 (${parsed}학급)`
+                                            : item.label;
+                                        return {
+                                          ...item,
+                                          nextClassCountText: raw,
+                                          label: nextLabel,
+                                        };
+                                      }),
+                                    );
+                                  }}
+                                  onBlur={() => {
+                                    const clamped = clampInt(
+                                      plan.nextClassCountText,
+                                      1,
+                                      12,
+                                      parsedNextClassCount,
+                                    );
+                                    setInitialPlans((prev) =>
+                                      prev.map((item, i) =>
+                                        item.id === plan.id
+                                          ? {
+                                              ...item,
+                                              nextClassCountText: String(clamped),
+                                              label: item.labelEdited
+                                                ? item.label
+                                                : `${i + 1}안 (${clamped}학급)`,
+                                            }
+                                          : item,
+                                      ),
+                                    );
+                                  }}
+                                  aria-label={`비상 편성안 ${idx + 1} 학급 수`}
+                                  className="w-full h-9 pl-2.5 pr-8 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs font-mono-num text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150"
+                                />
+                                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--color-text-muted)] pointer-events-none">
+                                  학급
+                                </span>
+                              </div>
+
+                              <div className="relative w-16 shrink-0">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={plan.maxStudentsText}
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                      .replace(/[^0-9]/g, '')
+                                      .slice(0, 2);
+                                    setInitialPlans((prev) =>
+                                      prev.map((item) =>
+                                        item.id === plan.id
+                                          ? { ...item, maxStudentsText: raw }
+                                          : item,
+                                      ),
+                                    );
+                                  }}
+                                  onBlur={() => {
+                                    const clamped = clampInt(
+                                      plan.maxStudentsText,
+                                      1,
+                                      45,
+                                      parsedMaxStudents,
+                                    );
+                                    setInitialPlans((prev) =>
+                                      prev.map((item) =>
+                                        item.id === plan.id
+                                          ? { ...item, maxStudentsText: String(clamped) }
+                                          : item,
+                                      ),
+                                    );
+                                  }}
+                                  aria-label={`비상 편성안 ${idx + 1} 최대정원`}
+                                  className="w-full h-9 pl-2.5 pr-6 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border)] text-xs font-mono-num text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/45 focus-visible:border-[var(--color-primary)] transition-colors duration-150"
+                                />
+                                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--color-text-muted)] pointer-events-none">
+                                  명
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveInitialPlan(plan.id)}
+                                title="비상 편성안 삭제"
+                                aria-label={`비상 편성안 ${idx + 1} 삭제`}
+                                className="w-8 h-9 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 shrink-0 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <button
