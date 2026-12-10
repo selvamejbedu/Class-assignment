@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowRight,
-  HelpCircle,
   KeyRound,
   LogOut,
   Moon,
@@ -54,7 +53,6 @@ interface RoomGatewayProps {
   onToggleDarkMode: () => void;
   onEnterRoom: (roomId: string, initialTab?: WorkspaceTab) => void;
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
-  onOpenGuide?: () => void;
 }
 
 interface DraftInitialPlan {
@@ -81,7 +79,6 @@ export function RoomGateway({
   onToggleDarkMode,
   onEnterRoom,
   onNotify,
-  onOpenGuide,
 }: RoomGatewayProps) {
   const currentYear = new Date().getFullYear();
   const isGoogleUser = Boolean(user && !user.isAnonymous);
@@ -532,17 +529,6 @@ export function RoomGateway({
           </div>
 
           <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
-            {onOpenGuide && (
-              <button
-                type="button"
-                onClick={onOpenGuide}
-                className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
-                title="화면 가이드"
-                aria-label="화면 가이드"
-              >
-                <HelpCircle className="w-4 h-4 text-[var(--color-primary)]" />
-              </button>
-            )}
             <button
               type="button"
               onClick={onToggleDarkMode}
@@ -604,7 +590,7 @@ export function RoomGateway({
 
             {/* Owned & Joined Rooms list */}
             {user && (
-              <div className="mt-7 pt-5 border-t border-[var(--color-border-subtle)]" data-guide="gateway-rooms">
+              <div className="mt-7 pt-5 border-t border-[var(--color-border-subtle)]">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-semibold text-[var(--color-text-primary)]">
                     {isGoogleUser ? '내 학년 방' : '참여한 학년 방'}
@@ -713,9 +699,9 @@ export function RoomGateway({
                 <div className="h-10 w-full bg-[var(--color-surface-subtle)] rounded-lg" />
               </div>
             ) : (
-              <div className="max-w-lg mx-auto w-full" data-guide="gateway-form">
+              <div className="max-w-lg mx-auto w-full">
                 {/* Segmented Control */}
-                <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] mb-6" data-guide="gateway-tabs">
+                <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)] mb-6">
                   <button
                     type="button"
                     onClick={() => {

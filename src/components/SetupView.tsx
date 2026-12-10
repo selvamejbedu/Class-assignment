@@ -320,7 +320,7 @@ export function SetupView({
       </div>
 
       {/* Room Passcode Sharing Strip */}
-      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3" data-guide="setup-invite">
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-sm text-[var(--color-text-primary)]">
           <span className="font-semibold">{room.schoolName}</span>
           <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
@@ -582,7 +582,7 @@ export function SetupView({
       </div>
 
       {/* Emergency Assignment Plans Card */}
-      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4" data-guide="setup-plans">
+      <div className="bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] px-5 py-4">
         <div
           className={`flex items-center justify-between gap-2 ${
             plans.length > 0 ? 'pb-3 border-b border-[var(--color-border-subtle)]' : ''

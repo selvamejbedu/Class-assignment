@@ -802,7 +802,7 @@ export function ExportCenterView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0" data-guide="export-actions">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             disabled={exportingExcel !== null}

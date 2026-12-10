@@ -9,7 +9,6 @@ import {
   ChevronRight,
   ClipboardList,
   FileOutput,
-  HelpCircle,
   Info,
   LayoutGrid,
   Link2,
@@ -51,7 +50,6 @@ import { SetupView } from './components/SetupView';
 import { ClassInputView } from './components/ClassInputView';
 import { GradeDashboardView } from './components/GradeDashboardView';
 import { ExportCenterView } from './components/ExportCenterView';
-import { SpotlightGuide } from './components/SpotlightGuide';
 import {
   AssignmentPlanModal,
   type PlanCreateStartMode,
@@ -168,44 +166,61 @@ function AppShell() {
     seq: number;
   } | null>(null);
 
-  const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
-  const [spotlightRole, setSpotlightRole] = useState<'teacher' | 'lead' | 'gateway'>(
-    () => (!room ? 'gateway' : (user && !user.isAnonymous && room.ownerId === user.uid ? 'lead' : 'teacher'))
-  );
-  const [showFirstVisitChip, setShowFirstVisitChip] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('class_assign_spotlight_seen_v1') !== 'true';
-    } catch {
-      return false;
-    }
-  });
-
   const isRoomOwner = Boolean(user && room && !user.isAnonymous && room.ownerId === user.uid);
-  const serverActivePlanIdRef = useRef<AssignmentPlanId>(room?.activePlanId ?? 'default');
+  const serverActivePlanIdRef = useRef<AssignmentPlanId>('default');
+  const syncedRoomIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!room) return;
+    if (!room) {
+      syncedRoomIdRef.current = null;
+      serverActivePlanIdRef.current = 'default';
+      return;
+    }
     const serverPlanId = room.activePlanId ?? 'default';
+    if (syncedRoomIdRef.current !== room.roomId) {
+      syncedRoomIdRef.current = room.roomId;
+      serverActivePlanIdRef.current = serverPlanId;
+      setActivePlanId(serverPlanId);
+      return;
+    }
     if (serverPlanId !== serverActivePlanIdRef.current) {
       serverActivePlanIdRef.current = serverPlanId;
       if (!isRoomOwner) {
         setActivePlanId(serverPlanId);
-        const muted = localStorage.getItem('class_assign_mute_plan_sync_toast_v1') === 'true';
+        let muted = false;
+        try {
+          muted = localStorage.getItem('class_assign_mute_plan_sync_toast_v1') === 'true';
+        } catch {
+          // ignore
+        }
         if (!muted) {
-          const planLabel = serverPlanId === 'default' ? '기본안' : (plans.find(p => p.planId === serverPlanId)?.label ?? serverPlanId);
+          const fallbackLabelMap: Record<AssignmentPlanSlotId, string> = {
+            plan_1: '1안',
+            plan_2: '2안',
+            plan_3: '3안',
+          };
+          const planLabel =
+            serverPlanId === 'default'
+              ? '기본안'
+              : (plans.find((p) => p.planId === serverPlanId)?.label ??
+                fallbackLabelMap[serverPlanId]);
           setToast({
             message: `학년부장이 [${planLabel}]으로 편성안을 전환했습니다.`,
             tone: 'info',
             actionLabel: '알림 끄기',
             onAction: () => {
-              localStorage.setItem('class_assign_mute_plan_sync_toast_v1', 'true');
+              try {
+                localStorage.setItem('class_assign_mute_plan_sync_toast_v1', 'true');
+              } catch {
+                // ignore
+              }
               setToast(null);
             },
           });
         }
       }
     }
-  }, [room?.activePlanId, isRoomOwner, plans]);
+  }, [room?.roomId, room?.activePlanId, isRoomOwner, plans]);
 
   const handleSelectPlan = (nextPlanId: AssignmentPlanId) => {
     setActivePlanId(nextPlanId);
@@ -634,6 +649,9 @@ function AppShell() {
 
       prevPlanExistsRef.current = false;
       setActivePlanId(payload.planId);
+      if (isRoomOwner) {
+        void updateRoomActivePlan(room.roomId, payload.planId).catch(() => {});
+      }
       setPlanModalState({ open: false, mode: 'create', editingPlan: null });
       notify(`「${payload.label}」 비상 편성안을 생성했습니다.`, 'success');
     } catch (err) {
@@ -698,9 +716,14 @@ function AppShell() {
     setPlanBusy(true);
     try {
       await deleteAssignmentPlan(room.roomId, target.planId);
+      const wasActive =
+        activePlanId === target.planId || room.activePlanId === target.planId;
       if (activePlanId === target.planId) {
         prevPlanExistsRef.current = false;
         setActivePlanId('default');
+      }
+      if (wasActive && isRoomOwner) {
+        void updateRoomActivePlan(room.roomId, 'default').catch(() => {});
       }
       if (planModalState.editingPlan?.planId === target.planId) {
         setPlanModalState({ open: false, mode: 'create', editingPlan: null });
@@ -741,6 +764,15 @@ function AppShell() {
         <Info className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
       )}
       <span className="leading-snug">{toast.message}</span>
+      {toast.actionLabel && toast.onAction && (
+        <button
+          type="button"
+          onClick={toast.onAction}
+          className="px-2 py-0.5 rounded-md bg-black/[0.06] dark:bg-white/[0.1] hover:bg-black/[0.12] text-2xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+        >
+          {toast.actionLabel}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => setToast(null)}
@@ -1251,13 +1283,21 @@ function AppShell() {
               plans={plans}
               activePlanId={activePlanId}
               activePlan={activePlan}
-              onSelectPlan={setActivePlanId}
+              onSelectPlan={handleSelectPlan}
               onRequestCreatePlan={handleOpenCreatePlan}
               onRequestEditPlan={handleOpenEditPlan}
               onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
               onSavePlanAssignments={handleSavePlanAssignments}
               onNotify={notify}
-              onGoToDashboard={() => setActiveTab('dashboard')}
+              onGoToDashboard={(targetSubTab) => {
+                if (targetSubTab) {
+                  setDashboardViewRequest((prev) => ({
+                    tab: targetSubTab,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                }
+                setActiveTab('dashboard');
+              }}
             />
           )}
 
@@ -1272,7 +1312,8 @@ function AppShell() {
               activePlan={activePlan}
               defaultNextClassCount={room.nextClassCount}
               defaultMaxStudentsPerClass={room.maxStudentsPerClass}
-              onSelectPlan={setActivePlanId}
+              viewRequest={dashboardViewRequest}
+              onSelectPlan={handleSelectPlan}
               onRequestCreatePlan={handleOpenCreatePlan}
               onRequestEditPlan={handleOpenEditPlan}
               onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
@@ -1295,7 +1336,7 @@ function AppShell() {
               activePlan={activePlan}
               defaultNextClassCount={room.nextClassCount}
               defaultMaxStudentsPerClass={room.maxStudentsPerClass}
-              onSelectPlan={setActivePlanId}
+              onSelectPlan={handleSelectPlan}
               onRequestCreatePlan={handleOpenCreatePlan}
               onRequestEditPlan={handleOpenEditPlan}
               onRequestDeletePlan={(plan) => setPendingDeletePlan(plan)}
