@@ -120,7 +120,7 @@ function AppShell() {
   });
   const [planBusy, setPlanBusy] = useState(false);
   const [pendingDeletePlan, setPendingDeletePlan] = useState<AssignmentPlan | null>(null);
-  const prevPlanExistsRef = useRef<boolean>(false);
+  const prevExistedPlanIdRef = useRef<AssignmentPlanId | null>(null);
   const [roomLoading, setRoomLoading] = useState(false);
   const [roomDeleting, setRoomDeleting] = useState(false);
 
@@ -384,14 +384,14 @@ function AppShell() {
   // Reset activePlanId to 'default' only when a previously existing active plan disappears (e.g. deleted)
   useEffect(() => {
     if (activePlanId === 'default') {
-      prevPlanExistsRef.current = false;
+      prevExistedPlanIdRef.current = null;
       return;
     }
     const exists = plans.some((p) => p.planId === activePlanId);
     if (exists) {
-      prevPlanExistsRef.current = true;
-    } else if (prevPlanExistsRef.current) {
-      prevPlanExistsRef.current = false;
+      prevExistedPlanIdRef.current = activePlanId;
+    } else if (prevExistedPlanIdRef.current === activePlanId) {
+      prevExistedPlanIdRef.current = null;
       setActivePlanId('default');
     }
   }, [activePlanId, plans]);
@@ -647,7 +647,7 @@ function AppShell() {
         { isCreate: true, validStudentIds },
       );
 
-      prevPlanExistsRef.current = false;
+      prevExistedPlanIdRef.current = null;
       setActivePlanId(payload.planId);
       if (isRoomOwner) {
         void updateRoomActivePlan(room.roomId, payload.planId).catch(() => {});
@@ -719,7 +719,7 @@ function AppShell() {
       const wasActive =
         activePlanId === target.planId || room.activePlanId === target.planId;
       if (activePlanId === target.planId) {
-        prevPlanExistsRef.current = false;
+        prevExistedPlanIdRef.current = null;
         setActivePlanId('default');
       }
       if (wasActive && isRoomOwner) {

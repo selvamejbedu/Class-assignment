@@ -965,6 +965,7 @@ export function ClassInputView({
   const executePersistSheet = async (
     targetStatus: ClassStatus,
     normalizedStudents: StudentRecord[],
+    options?: { skipPostCompleteNav?: boolean },
   ): Promise<boolean> => {
     if (!activeSheet) return false;
     const validStudents = normalizedStudents.filter((s) => s.name.trim().length > 0);
@@ -1026,13 +1027,21 @@ export function ClassInputView({
       setHasRemoteUpdate(false);
       if (targetStatus === 'completed') {
         onNotify(`${selectedClass}반(${validStudents.length}명) 최종 완료했습니다.`);
-        const pref = localStorage.getItem('class_assign_post_complete_nav_v1') || 'ask';
-        if (pref === 'move') {
-          onGoToDashboard('originTable');
-        } else if (pref === 'stay') {
-          // stay
-        } else {
-          setConfirmNavOpen(true);
+        if (!options?.skipPostCompleteNav) {
+          let pref = 'ask';
+          try {
+            pref = localStorage.getItem('class_assign_post_complete_nav_v1') || 'ask';
+          } catch {
+            // ignore
+          }
+          if (pref === 'move') {
+            onGoToDashboard('originTable');
+          } else if (pref === 'stay') {
+            // stay
+          } else {
+            setRememberNavPref(false);
+            setConfirmNavOpen(true);
+          }
         }
       } else {
         onNotify(`${selectedClass}반(${validStudents.length}명) 명부를 저장했습니다.`);
@@ -2584,7 +2593,9 @@ export function ClassInputView({
           const normalized = buildNormalizedDrafts();
           const targetStatus: ClassStatus =
             activeSheet?.status === 'completed' ? 'completed' : 'in_progress';
-          void executePersistSheet(targetStatus, normalized).then((ok) => {
+          void executePersistSheet(targetStatus, normalized, {
+            skipPostCompleteNav: true,
+          }).then((ok) => {
             if (ok) onSelectClass(target);
           });
         }}
