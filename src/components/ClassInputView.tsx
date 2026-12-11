@@ -26,6 +26,7 @@ import {
   hasTransferNote,
   isTransferStudent,
   isTransferTag,
+  type AcademicLevel,
   type AssignmentPlan,
   type AssignmentPlanId,
   type ClassSheet,
@@ -43,6 +44,7 @@ import {
 } from '../lib/assignmentEngine';
 import { batchSaveAllClassSheets, saveClassSheet } from '../lib/roomService';
 import { ConfirmDialog } from './ConfirmDialog';
+import { GenderBadge } from './GenderBadge';
 
 interface ClassInputViewProps {
   room: GradeRoom;
@@ -138,6 +140,7 @@ export function ClassInputView({
     [sheets, selectedClass],
   );
 
+  const isAcademicEnabled = Boolean(room.useAcademicLevel);
   const effectiveNextClassCount = activePlan?.nextClassCount ?? room.nextClassCount;
   const effectiveMaxStudentsPerClass =
     activePlan?.maxStudentsPerClass ?? room.maxStudentsPerClass;
@@ -398,6 +401,7 @@ export function ClassInputView({
       note: '',
       isTransferredOut: false,
       isOutOfQuota: false,
+      academicLevel: '',
     };
     setDraftStudents([...draftStudents, newStudent]);
     setIsDirty(true);
@@ -898,7 +902,7 @@ export function ClassInputView({
       selectedClass,
       effectiveNextClassCount,
       effectiveMaxStudentsPerClass,
-      { onlyUnassigned },
+      { onlyUnassigned, useAcademicLevel: isAcademicEnabled },
     );
 
     const updatedSheet = assignedSheets.find((sh) => sh.classNumber === selectedClass);
@@ -1261,6 +1265,31 @@ export function ClassInputView({
   const maleCount = draftStudents.filter((s) => s.gender === '남').length;
   const femaleCount = draftStudents.filter((s) => s.gender === '여').length;
   const transferCount = draftStudents.filter(isTransferStudent).length;
+
+  const academicSummary = useMemo(() => {
+    const total = draftStudents.length;
+    let high = 0;
+    let mid = 0;
+    let low = 0;
+    let unset = 0;
+    for (const s of draftStudents) {
+      if (s.academicLevel === '상') high++;
+      else if (s.academicLevel === '중') mid++;
+      else if (s.academicLevel === '하') low++;
+      else unset++;
+    }
+    const pct = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0);
+    return {
+      total,
+      high,
+      mid,
+      low,
+      unset,
+      highPct: pct(high),
+      midPct: pct(mid),
+      lowPct: pct(low),
+    };
+  }, [draftStudents]);
 
   const displayStudents = useMemo<StudentRecord[]>(() => {
     if (!activePlan) return draftStudents;
@@ -1737,11 +1766,50 @@ export function ClassInputView({
           </div>
         )}
 
+        {isAcademicEnabled && draftStudents.length > 0 && (
+          <div className="px-4 py-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface)] flex flex-wrap items-center justify-between gap-2 text-2xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono-num">
+              <span className="font-semibold text-[var(--color-text-secondary)]">
+                학업수준 현황:
+              </span>
+              <span className="inline-flex items-center gap-1 text-indigo-700 dark:text-indigo-300 font-semibold">
+                상 {academicSummary.high}명({academicSummary.highPct}%)
+              </span>
+              <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-300 font-semibold">
+                중 {academicSummary.mid}명({academicSummary.midPct}%)
+              </span>
+              <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-200 font-semibold">
+                하 {academicSummary.low}명({academicSummary.lowPct}%)
+              </span>
+              {academicSummary.unset > 0 && (
+                <>
+                  <span className="text-[var(--color-text-muted)]" aria-hidden="true">·</span>
+                  <span className="text-[var(--color-text-muted)]">
+                    미입력 {academicSummary.unset}명
+                  </span>
+                </>
+              )}
+            </div>
+            <span className="text-[11px] text-[var(--color-text-muted)]">
+              권장 기준 예시: 상 25% · 중 50% · 하 25%
+            </span>
+          </div>
+        )}
+
         <div className="overflow-x-auto max-h-[clamp(24rem,68vh,48rem)] overflow-y-auto">
-          <table className="w-full table-fixed text-left border-collapse min-w-[1712px] md:min-w-[1744px]">
+          <table
+            className={`w-full table-fixed text-left border-collapse ${
+              isAcademicEnabled
+                ? 'min-w-[1816px] md:min-w-[1848px]'
+                : 'min-w-[1712px] md:min-w-[1744px]'
+            }`}
+          >
             <colgroup>
               <col className="w-[52px]" />
               <col className="w-[144px] md:w-[176px]" />
+              {isAcademicEnabled && <col className="w-[104px]" />}
               <col className="w-[92px]" />
               <col className="w-[148px]" />
               <col className="w-[104px]" />
@@ -1764,7 +1832,16 @@ export function ClassInputView({
                 <th className="sticky left-0 md:left-[52px] z-30 bg-[var(--color-surface-subtle)] shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:shadow-none py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">
                   학생명
                 </th>
-                <th className="md:sticky md:left-[228px] md:z-30 bg-[var(--color-surface-subtle)] md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 text-center whitespace-nowrap">
+                {isAcademicEnabled && (
+                  <th className="md:sticky md:left-[228px] md:z-30 bg-[var(--color-surface-subtle)] py-[var(--cell-py)] px-1 text-center whitespace-nowrap">
+                    학업수준
+                  </th>
+                )}
+                <th
+                  className={`md:sticky ${
+                    isAcademicEnabled ? 'md:left-[332px]' : 'md:left-[228px]'
+                  } md:z-30 bg-[var(--color-surface-subtle)] md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 text-center whitespace-nowrap`}
+                >
                   배정반
                 </th>
                 <th className="py-[var(--cell-py)] px-[calc(0.25rem+var(--cell-px))] text-left whitespace-nowrap">주소(아파트)</th>
@@ -1784,7 +1861,7 @@ export function ClassInputView({
             <tbody className="divide-y divide-[var(--color-border-subtle)] text-xs">
               {draftStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={15} className="py-14 px-4 text-center">
+                  <td colSpan={isAcademicEnabled ? 16 : 15} className="py-14 px-4 text-center">
                     <FileSpreadsheet className="w-8 h-8 mx-auto text-[var(--color-text-muted)] mb-2.5" />
                     <p className="text-sm font-semibold text-[var(--color-text-primary)]">
                       {selectedClass}반 학생 명부가 비어 있습니다
@@ -1822,7 +1899,7 @@ export function ClassInputView({
                 </tr>
               ) : visibleDraftStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={15} className="py-10 px-4 text-center">
+                  <td colSpan={isAcademicEnabled ? 16 : 15} className="py-10 px-4 text-center">
                     <p className="text-xs text-[var(--color-text-secondary)]">
                       선택한 배정반 조건에 해당하는 학생이 없습니다.
                     </p>
@@ -1905,25 +1982,72 @@ export function ClassInputView({
                           <button
                             type="button"
                             title="클릭하여 남/여 성별 변경"
+                            aria-label={`${student.name || '학생'} 성별 변경 (현재 ${student.gender})`}
                             onClick={() =>
                               updateStudent(student.id, {
                                 gender: student.gender === '남' ? '여' : '남',
                               })
                             }
-                            className={`inline-flex items-center justify-center w-7 h-7 pointer-coarse:h-9 rounded-md text-2xs font-semibold shrink-0 transition-colors duration-150 cursor-pointer ${
+                            className={`inline-flex items-center justify-center w-7 h-7 pointer-coarse:h-9 rounded-md shrink-0 transition-colors duration-150 cursor-pointer ${
                               student.gender === '남'
-                                ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20'
-                                : 'bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                                ? 'hover:bg-sky-500/15'
+                                : 'hover:bg-rose-500/15'
                             }`}
                           >
-                            {student.gender}
+                            <GenderBadge gender={student.gender} size="md" />
                           </button>
                         </div>
                       </td>
 
+                      {/* 2-a. 학업수준 (Conditional Sticky Column when useAcademicLevel === true) */}
+                      {isAcademicEnabled && (
+                        <td
+                          className={`md:sticky md:left-[228px] md:z-10 ${stickyCellBg} py-[var(--cell-py)] px-1 text-center transition-colors duration-150`}
+                        >
+                          <div
+                            role="group"
+                            aria-label={`${student.name || '학생'} 학업수준 선택`}
+                            className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[var(--color-surface-subtle)] border border-[var(--color-border-subtle)]"
+                          >
+                            {(['상', '중', '하'] as const).map((lvl) => {
+                              const current = student.academicLevel ?? '';
+                              const active = current === lvl;
+                              const activeClass =
+                                lvl === '상'
+                                  ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/35 font-bold'
+                                  : lvl === '중'
+                                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/35 font-bold'
+                                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/35 font-bold';
+                              return (
+                                <button
+                                  key={lvl}
+                                  type="button"
+                                  aria-pressed={active}
+                                  title={active ? `${lvl} 해제` : `학업수준 ${lvl} 선택`}
+                                  onClick={() =>
+                                    updateStudent(student.id, {
+                                      academicLevel: (active ? '' : lvl) as AcademicLevel,
+                                    })
+                                  }
+                                  className={`w-7 h-6 pointer-coarse:h-8 rounded-md text-[11px] leading-none border transition-colors duration-150 cursor-pointer ${
+                                    active
+                                      ? activeClass
+                                      : 'border-transparent text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  {lvl}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      )}
+
                       {/* 2-b. 배정반 (Always-Visible Sticky Pre-Assignment Column) */}
                       <td
-                        className={`md:sticky md:left-[228px] md:z-10 ${stickyCellBg} md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 text-center transition-colors duration-150`}
+                        className={`md:sticky ${
+                          isAcademicEnabled ? 'md:left-[332px]' : 'md:left-[228px]'
+                        } md:z-10 ${stickyCellBg} md:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] md:dark:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.35)] py-[var(--cell-py)] px-1 text-center transition-colors duration-150`}
                       >
                         <select
                           aria-label={`${student.name || '학생'} 배정반 선택`}
@@ -2511,15 +2635,11 @@ export function ClassInputView({
                             </span>
                             <span className="text-xs font-semibold truncate">{cand.name}</span>
                             <span
-                              className={`text-2xs shrink-0 ${
-                                isSelected
-                                  ? 'text-white/85'
-                                  : cand.gender === '남'
-                                    ? 'text-sky-700 dark:text-sky-400'
-                                    : 'text-rose-700 dark:text-rose-400'
+                              className={`inline-flex items-center shrink-0 ${
+                                isSelected ? 'bg-white/90 rounded px-0.5' : ''
                               }`}
                             >
-                              {cand.gender}
+                              <GenderBadge gender={cand.gender} size="xs" />
                             </span>
                           </div>
                           {isSelf ? (

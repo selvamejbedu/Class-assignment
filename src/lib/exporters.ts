@@ -1664,6 +1664,138 @@ function buildForm3Sheet(
     applyTableFrameBorders(ws, tagHeaderRowNum, 1, rowIdx - 1, totalCols, tagHeaderRowNum);
   }
 
+  if (room.useAcademicLevel) {
+    rowIdx += 2; // blank spacing row
+
+    ws.mergeCells(rowIdx, 1, rowIdx, totalCols);
+    const sec3Cell = ws.getCell(rowIdx, 1);
+    sec3Cell.value = '3. 신학년도 학급별 학업수준(상·중·하) 분포 현황';
+    sec3Cell.font = xlFont(10, true, XL_COLORS.ink);
+    sec3Cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    ws.getRow(rowIdx).height = 24;
+    rowIdx++;
+
+    const acHeaderRowNum = rowIdx;
+    ws.getRow(rowIdx).height = 22;
+
+    ws.mergeCells(rowIdx, 1, rowIdx, 2);
+    const acThLabel = ws.getCell(rowIdx, 1);
+    acThLabel.value = '학업수준';
+    acThLabel.font = xlFont(9, true, XL_COLORS.ink);
+    acThLabel.fill = xlFill(XL_COLORS.headerFill);
+    acThLabel.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    applyRangeBorder(ws, rowIdx, 1, rowIdx, 2, XL_THIN_BORDER);
+
+    for (let nc = 1; nc <= nextCount; nc++) {
+      const sc = 3 + (nc - 1) * 3;
+      const ec = sc + 2;
+      ws.mergeCells(rowIdx, sc, rowIdx, ec);
+      const cell = ws.getCell(rowIdx, sc);
+      cell.value = getNewClassLabel(nc);
+      cell.font = xlFont(9, true, XL_COLORS.ink);
+      cell.fill = xlFill(XL_COLORS.headerFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(ws, rowIdx, sc, rowIdx, ec, XL_THIN_BORDER);
+    }
+
+    ws.mergeCells(rowIdx, sumStartCol, rowIdx, totalCols);
+    const acThSum = ws.getCell(rowIdx, sumStartCol);
+    acThSum.value = '합계';
+    acThSum.font = xlFont(9, true, XL_COLORS.ink);
+    acThSum.fill = xlFill(XL_COLORS.accentHeaderFill);
+    acThSum.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, rowIdx, sumStartCol, rowIdx, totalCols, XL_THIN_BORDER);
+    rowIdx++;
+
+    const totalUnset = analysis.newClasses.reduce((sum, nc) => sum + nc.academicCounts.unset, 0);
+    const acRows: Array<{ label: string; values: number[] }> = [
+      { label: '상', values: analysis.newClasses.map((nc) => nc.academicCounts.high) },
+      { label: '중', values: analysis.newClasses.map((nc) => nc.academicCounts.mid) },
+      { label: '하', values: analysis.newClasses.map((nc) => nc.academicCounts.low) },
+    ];
+    if (totalUnset > 0) {
+      acRows.push({
+        label: '미입력',
+        values: analysis.newClasses.map((nc) => nc.academicCounts.unset),
+      });
+    }
+
+    acRows.forEach((acRow) => {
+      ws.getRow(rowIdx).height = 20;
+
+      ws.mergeCells(rowIdx, 1, rowIdx, 2);
+      const labelCell = ws.getCell(rowIdx, 1);
+      labelCell.value = acRow.label;
+      labelCell.font = xlFont(9, true, XL_COLORS.ink);
+      labelCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      applyRangeBorder(ws, rowIdx, 1, rowIdx, 2, XL_THIN_BORDER);
+
+      let sum = 0;
+      acRow.values.forEach((val, idx) => {
+        sum += val;
+        const sc = 3 + idx * 3;
+        const ec = sc + 2;
+        ws.mergeCells(rowIdx, sc, rowIdx, ec);
+        const cell = ws.getCell(rowIdx, sc);
+        cell.value = val;
+        cell.font = xlFont(9, val > 0, val > 0 ? XL_COLORS.ink : XL_COLORS.zeroMuted);
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        applyRangeBorder(ws, rowIdx, sc, rowIdx, ec, XL_THIN_BORDER);
+      });
+
+      ws.mergeCells(rowIdx, sumStartCol, rowIdx, totalCols);
+      const sumCell = ws.getCell(rowIdx, sumStartCol);
+      sumCell.value = sum;
+      sumCell.font = xlFont(9, true, XL_COLORS.ink);
+      sumCell.fill = xlFill(XL_COLORS.subHeaderFill);
+      sumCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(ws, rowIdx, sumStartCol, rowIdx, totalCols, XL_THIN_BORDER);
+
+      rowIdx++;
+    });
+
+    // Total row ("계")
+    const acTotalRowNum = rowIdx;
+    ws.getRow(rowIdx).height = 21;
+    ws.mergeCells(rowIdx, 1, rowIdx, 2);
+    const acTotalLabel = ws.getCell(rowIdx, 1);
+    acTotalLabel.value = '계';
+    acTotalLabel.font = xlFont(9, true, XL_COLORS.ink);
+    acTotalLabel.fill = xlFill(XL_COLORS.headerFill);
+    acTotalLabel.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    applyRangeBorder(ws, rowIdx, 1, rowIdx, 2, XL_THIN_BORDER);
+
+    let grandTotal = 0;
+    analysis.newClasses.forEach((nc, idx) => {
+      const val =
+        nc.academicCounts.high +
+        nc.academicCounts.mid +
+        nc.academicCounts.low +
+        nc.academicCounts.unset;
+      grandTotal += val;
+      const sc = 3 + idx * 3;
+      const ec = sc + 2;
+      ws.mergeCells(rowIdx, sc, rowIdx, ec);
+      const cell = ws.getCell(rowIdx, sc);
+      cell.value = val;
+      cell.font = xlFont(9, true, XL_COLORS.ink);
+      cell.fill = xlFill(XL_COLORS.headerFill);
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(ws, rowIdx, sc, rowIdx, ec, XL_THIN_BORDER);
+    });
+
+    ws.mergeCells(rowIdx, sumStartCol, rowIdx, totalCols);
+    const acGrandCell = ws.getCell(rowIdx, sumStartCol);
+    acGrandCell.value = grandTotal;
+    acGrandCell.font = xlFont(9, true, XL_COLORS.ink);
+    acGrandCell.fill = xlFill(XL_COLORS.headerFill);
+    acGrandCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    applyRangeBorder(ws, rowIdx, sumStartCol, rowIdx, totalCols, XL_THIN_BORDER);
+    rowIdx++;
+
+    applyTableFrameBorders(ws, acHeaderRowNum, 1, rowIdx - 1, totalCols, acHeaderRowNum, acTotalRowNum);
+  }
+
   configureWorksheetPrint(ws, 'landscape');
 }
 
@@ -3319,12 +3451,156 @@ function buildDocxForm3Body(room: GradeRoom, analysis: GradeAnalysis): (Paragrap
     rows: tagRows,
   });
 
-  return [
+  const resultBlocks: (Paragraph | Table)[] = [
     buildDocxSectionHeading('1. 기존반 × 신배정반 인원 교차 집계표'),
     crossTabTable,
     buildDocxSectionHeading('2. 배정참고사항 항목별 신학년도 학급 분포 현황'),
     tagTable,
   ];
+
+  if (room.useAcademicLevel) {
+    const totalUnset = analysis.newClasses.reduce((sum, nc) => sum + nc.academicCounts.unset, 0);
+    const acDefs: Array<{ label: string; counts: number[] }> = [
+      { label: '상', counts: analysis.newClasses.map((nc) => nc.academicCounts.high) },
+      { label: '중', counts: analysis.newClasses.map((nc) => nc.academicCounts.mid) },
+      { label: '하', counts: analysis.newClasses.map((nc) => nc.academicCounts.low) },
+    ];
+    if (totalUnset > 0) {
+      acDefs.push({
+        label: '미입력',
+        counts: analysis.newClasses.map((nc) => nc.academicCounts.unset),
+      });
+    }
+
+    const colTotals = analysis.newClasses.map(
+      (nc) =>
+        nc.academicCounts.high +
+        nc.academicCounts.mid +
+        nc.academicCounts.low +
+        nc.academicCounts.unset,
+    );
+    const grandTotal = colTotals.reduce((a, b) => a + b, 0);
+
+    const acTableRows: TableRow[] = [
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: [
+          makeDocxCell('학업수준', {
+            width: colWidths2[0],
+            bold: true,
+            size: 16,
+            align: AlignmentType.LEFT,
+            fill: DOCX_COLORS.headerFill,
+            borders: DOCX_HEADER_BOTTOM_BORDER,
+            compact: true,
+          }),
+          ...analysis.newClasses.map((nc, idx) =>
+            makeDocxCell(getNewClassLabel(nc.classNumber), {
+              width: colWidths2[idx + 1],
+              bold: true,
+              size: 16,
+              align: AlignmentType.CENTER,
+              fill: DOCX_COLORS.headerFill,
+              borders: DOCX_HEADER_BOTTOM_BORDER,
+              compact: true,
+            }),
+          ),
+          makeDocxCell('합계', {
+            width: colWidths2[colWidths2.length - 1],
+            bold: true,
+            size: 16,
+            align: AlignmentType.CENTER,
+            fill: DOCX_COLORS.accentFill,
+            borders: DOCX_HEADER_BOTTOM_BORDER,
+            compact: true,
+          }),
+        ],
+      }),
+      ...acDefs.map((row) => {
+        const sum = row.counts.reduce((a, b) => a + b, 0);
+        return new TableRow({
+          cantSplit: true,
+          children: [
+            makeDocxCell(row.label, {
+              width: colWidths2[0],
+              bold: true,
+              size: 16,
+              align: AlignmentType.LEFT,
+              compact: true,
+            }),
+            ...row.counts.map((val, idx) =>
+              makeDocxCell(val, {
+                width: colWidths2[idx + 1],
+                bold: val > 0,
+                size: 16,
+                color: val > 0 ? DOCX_COLORS.ink : DOCX_COLORS.zeroMuted,
+                align: AlignmentType.CENTER,
+                compact: true,
+              }),
+            ),
+            makeDocxCell(sum, {
+              width: colWidths2[colWidths2.length - 1],
+              bold: true,
+              size: 16,
+              align: AlignmentType.CENTER,
+              fill: DOCX_COLORS.subFill,
+              compact: true,
+            }),
+          ],
+        });
+      }),
+      new TableRow({
+        cantSplit: true,
+        children: [
+          makeDocxCell('계', {
+            width: colWidths2[0],
+            bold: true,
+            size: 16,
+            align: AlignmentType.LEFT,
+            fill: DOCX_COLORS.headerFill,
+            borders: DOCX_TOTAL_TOP_BORDER,
+            compact: true,
+          }),
+          ...colTotals.map((val, idx) =>
+            makeDocxCell(val, {
+              width: colWidths2[idx + 1],
+              bold: true,
+              size: 16,
+              align: AlignmentType.CENTER,
+              fill: DOCX_COLORS.headerFill,
+              borders: DOCX_TOTAL_TOP_BORDER,
+              compact: true,
+            }),
+          ),
+          makeDocxCell(grandTotal, {
+            width: colWidths2[colWidths2.length - 1],
+            bold: true,
+            size: 16,
+            align: AlignmentType.CENTER,
+            fill: DOCX_COLORS.headerFill,
+            borders: DOCX_TOTAL_TOP_BORDER,
+            compact: true,
+          }),
+        ],
+      }),
+    ];
+
+    const acTable = new Table({
+      width: { size: DOCX_CONTENT_WIDTH, type: WidthType.DXA },
+      layout: TableLayoutType.FIXED,
+      borders: DOCX_TABLE_BORDERS,
+      columnWidths: colWidths2,
+      rows: acTableRows,
+    });
+
+    resultBlocks.push(
+      buildDocxSectionHeading('3. 신학년도 학급별 학업수준(상·중·하) 분포 현황'),
+      acTable,
+    );
+  }
+
+  return resultBlocks;
 }
 
 function buildDocxForm4Body(

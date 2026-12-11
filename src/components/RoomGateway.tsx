@@ -3,8 +3,10 @@ import type { User } from 'firebase/auth';
 import {
   ArrowRight,
   ChevronDown,
+  HelpCircle,
   KeyRound,
   LogOut,
+  Monitor,
   Moon,
   Plus,
   School,
@@ -37,6 +39,11 @@ import {
   signOutUser,
 } from '../lib/firebase';
 import { ConfirmDialog } from './ConfirmDialog';
+import {
+  ONBOARDING_DISMISSED_STORAGE_KEY,
+  ONBOARDING_HERO_IMAGE_SRC,
+  OnboardingGuideModal,
+} from './OnboardingGuideModal';
 
 export interface InviteRoomTarget {
   year: number;
@@ -116,6 +123,7 @@ export function RoomGateway({
   const [classCountText, setClassCountText] = useState<string>('4');
   const [nextClassCountText, setNextClassCountText] = useState<string>('4');
   const [teachers, setTeachers] = useState<string[]>(['', '', '', '', '', '']);
+  const [createUseAcademicLevel, setCreateUseAcademicLevel] = useState(false);
   const [initialPlans, setInitialPlans] = useState<DraftInitialPlan[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
@@ -134,6 +142,15 @@ export function RoomGateway({
     action: 'delete' | 'hide';
   } | null>(null);
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
+  const [previewImgFailed, setPreviewImgFailed] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
+    if (inviteTarget) return false;
+    try {
+      return localStorage.getItem(ONBOARDING_DISMISSED_STORAGE_KEY) !== 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const joinSchoolInputRef = useRef<HTMLInputElement | null>(null);
   const joinPasscodeInputRef = useRef<HTMLInputElement | null>(null);
@@ -374,6 +391,7 @@ export function RoomGateway({
           nextClassCount,
           homeroomTeachers: activeTeachers,
           considerationTags: DEFAULT_CONSIDERATION_TAGS,
+          useAcademicLevel: createUseAcademicLevel,
           initialPlans: preparedInitialPlans.length > 0 ? preparedInitialPlans : undefined,
         },
         user,
@@ -532,6 +550,16 @@ export function RoomGateway({
           <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
             <button
               type="button"
+              onClick={() => setOnboardingOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+              title="사용 안내 보기"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
+              <span>사용 안내</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onToggleDarkMode}
               className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
               title={darkMode ? '라이트 모드로 전환' : '다크 모드로 전환'}
@@ -587,11 +615,52 @@ export function RoomGateway({
               <p className="mt-2.5 text-sm text-[var(--color-text-muted)] leading-relaxed">
                 학년별 실시간 명부 입력 · 균등 편성 · 서류 출력
               </p>
+
+              {/* Compact Onboarding Preview Card + Trigger */}
+              <div className="mt-4 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setOnboardingOpen(true)}
+                  className="group relative block w-full aspect-video rounded-xl overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-primary)]/55 transition-colors duration-150 cursor-pointer text-left"
+                  title="협업 사용 안내 보기"
+                >
+                  {!previewImgFailed ? (
+                    <img
+                      src={ONBOARDING_HERO_IMAGE_SRC}
+                      alt="큰 화면 학년현황판과 각자 노트북으로 함께 논의하는 학급편성 협업 안내"
+                      referrerPolicy="no-referrer"
+                      onError={() => setPreviewImgFailed(true)}
+                      className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 p-4 text-center bg-[var(--color-surface-subtle)]">
+                      <Monitor className="w-5 h-5 text-[var(--color-primary)]" />
+                      <span className="text-xs font-medium text-[var(--color-text-secondary)]">
+                        대형 화면 · 노트북 실시간 협업
+                      </span>
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/35 transition-colors duration-150 flex items-center justify-center">
+                    <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-150 px-3 py-1.5 rounded-lg bg-[var(--color-surface)]/95 text-[var(--color-text-primary)] text-xs font-semibold shadow-sm border border-[var(--color-border)]">
+                      사용 안내 보기
+                    </span>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setOnboardingOpen(true)}
+                  className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-subtle)] text-xs font-semibold text-[var(--color-text-primary)] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
+                  <span>처음 사용 안내 보기</span>
+                </button>
+              </div>
             </div>
 
             {/* Owned & Joined Rooms list */}
             {user && (
-              <div className="mt-7 pt-5 border-t border-[var(--color-border-subtle)]">
+              <div className="mt-5 pt-4 border-t border-[var(--color-border-subtle)]">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-semibold text-[var(--color-text-primary)]">
                     {isGoogleUser ? '내 학년 방' : '참여한 학년 방'}
@@ -1183,6 +1252,35 @@ export function RoomGateway({
                       </div>
                     </div>
 
+                    <div className="px-3.5 py-3 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border)] flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--color-text-primary)]">
+                          학생 성적(학업수준 상/중/하) 사용
+                        </div>
+                        <p className="mt-1 text-[11px] text-[var(--color-text-muted)] leading-relaxed">
+                          활성화하면 우리 반 자료 입력에 상/중/하 열이 열리고, 학년현황판 반별 그래프 및 자동 균등 편성 기준에 반영됩니다.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={createUseAcademicLevel}
+                        aria-label="학생 성적(학업수준 상/중/하) 사용"
+                        onClick={() => setCreateUseAcademicLevel((v) => !v)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer mt-0.5 ${
+                          createUseAcademicLevel
+                            ? 'bg-[var(--color-primary-solid)]'
+                            : 'bg-zinc-300 dark:bg-zinc-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                            createUseAcademicLevel ? 'translate-x-4.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
                         <label className="text-xs font-medium text-[var(--color-text-secondary)]">
@@ -1432,6 +1530,12 @@ export function RoomGateway({
         }
         onConfirm={() => void handleConfirmRoomAction()}
         onCancel={() => setPendingRoomAction(null)}
+      />
+
+      <OnboardingGuideModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        showDontShowAgain
       />
     </div>
   );

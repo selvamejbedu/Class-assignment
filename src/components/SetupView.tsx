@@ -67,6 +67,9 @@ export function SetupView({
   const [nextClassCountText, setNextClassCountText] = useState(String(room.nextClassCount));
   const [teachers, setTeachers] = useState<string[]>([...room.homeroomTeachers]);
   const [tags, setTags] = useState<string[]>([...room.considerationTags]);
+  const [useAcademicLevel, setUseAcademicLevel] = useState<boolean>(
+    Boolean(room.useAcademicLevel),
+  );
   const [newTagInput, setNewTagInput] = useState('');
 
   const [isDirty, setIsDirty] = useState(false);
@@ -82,6 +85,7 @@ export function SetupView({
     classCount: number;
     nextClassCount: number;
     trimmedTeachers: string[];
+    useAcademicLevel: boolean;
     deletedClassCount: number;
     deletedStudentCount: number;
     unassignedStudentCount: number;
@@ -110,6 +114,7 @@ export function SetupView({
         ncc: room.nextClassCount,
         teachers: room.homeroomTeachers,
         tags: room.considerationTags,
+        useAcademicLevel: Boolean(room.useAcademicLevel),
       }),
     [room],
   );
@@ -122,6 +127,7 @@ export function SetupView({
     setNextClassCountText(String(room.nextClassCount));
     setTeachers([...room.homeroomTeachers]);
     setTags([...room.considerationTags]);
+    setUseAcademicLevel(Boolean(room.useAcademicLevel));
     setIsDirty(false);
     setHasRemoteUpdate(false);
     loadedRoomIdRef.current = room.roomId;
@@ -191,6 +197,7 @@ export function SetupView({
     classCount: number;
     nextClassCount: number;
     trimmedTeachers: string[];
+    useAcademicLevel: boolean;
   }) => {
     setSaving(true);
     try {
@@ -203,6 +210,7 @@ export function SetupView({
           nextClassCount: payload.nextClassCount,
           homeroomTeachers: payload.trimmedTeachers,
           considerationTags: tags,
+          useAcademicLevel: isOwner ? payload.useAcademicLevel : undefined,
         },
         user,
         sheets,
@@ -270,6 +278,7 @@ export function SetupView({
         classCount,
         nextClassCount,
         trimmedTeachers,
+        useAcademicLevel,
         deletedClassCount,
         deletedStudentCount,
         unassignedStudentCount,
@@ -283,6 +292,7 @@ export function SetupView({
       classCount,
       nextClassCount,
       trimmedTeachers,
+      useAcademicLevel,
     });
   };
 
@@ -332,6 +342,7 @@ export function SetupView({
         teachers,
         user.uid,
         user.displayName || user.email?.split('@')[0] || '선생님',
+        Boolean(room.useAcademicLevel),
       );
       await batchSaveAllClassSheets(room.roomId, sampleSheets, user);
       onNotify(`${room.classCount}개 학급 샘플 명부를 입력했습니다.`);
@@ -550,6 +561,65 @@ export function SetupView({
                 </span>
               </div>
             </div>
+          </div>
+
+          <div className="px-3.5 py-3 rounded-xl bg-[var(--color-surface-subtle)] border border-[var(--color-border)] space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--color-text-primary)]">
+                    학생 성적(학업수준 상/중/하) 사용
+                  </span>
+                  {!isOwner && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                        useAcademicLevel
+                          ? 'bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
+                          : 'bg-black/[0.06] dark:bg-white/[0.08] text-[var(--color-text-muted)]'
+                      }`}
+                    >
+                      {useAcademicLevel ? '사용 중' : '미사용'}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--color-text-muted)] leading-relaxed">
+                  활성화하면 우리 반 자료 입력에 상/중/하 열이 열리고, 학년현황판 반별 그래프 및 자동 균등 편성 기준에 반영됩니다.
+                </p>
+              </div>
+              {isOwner ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={useAcademicLevel}
+                  aria-label="학생 성적(학업수준 상/중/하) 사용"
+                  onClick={() => {
+                    setUseAcademicLevel((v) => !v);
+                    setIsDirty(true);
+                  }}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer mt-0.5 ${
+                    useAcademicLevel
+                      ? 'bg-[var(--color-primary-solid)]'
+                      : 'bg-zinc-300 dark:bg-zinc-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                      useAcademicLevel ? 'translate-x-4.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              ) : (
+                <span className="text-[11px] text-[var(--color-text-muted)] whitespace-nowrap shrink-0 mt-0.5">
+                  개설자만 변경 가능
+                </span>
+              )}
+            </div>
+
+            {isOwner && Boolean(room.useAcademicLevel) && !useAcademicLevel && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                성적 사용을 해제해도 이미 입력된 학생 성적 데이터는 삭제되지 않고 숨김 처리됩니다.
+              </p>
+            )}
           </div>
 
           <div className="space-y-2.5">

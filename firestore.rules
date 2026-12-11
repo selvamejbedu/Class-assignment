@@ -48,7 +48,7 @@ service cloud.firestore {
           'roomId', 'schoolName', 'academicYear', 'grade', 'passcode',
           'maxStudentsPerClass', 'classCount', 'nextClassCount',
           'homeroomTeachers', 'considerationTags', 'ownerId', 'ownerName',
-          'createdAt', 'updatedAt', 'activePlanId'
+          'createdAt', 'updatedAt', 'activePlanId', 'useAcademicLevel'
         ])
         && data.roomId is string && data.roomId.size() >= 5 && data.roomId.size() <= 64 && data.roomId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 60
@@ -66,6 +66,7 @@ service cloud.firestore {
         && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
         && (!data.keys().hasAny(['activePlanId'])
           || (data.activePlanId is string && data.activePlanId in ['default', 'plan_1', 'plan_2', 'plan_3']))
+        && (!data.keys().hasAny(['useAcademicLevel']) || data.useAcademicLevel is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -186,7 +187,7 @@ service cloud.firestore {
             && existing().ownerId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'schoolName', 'maxStudentsPerClass', 'classCount', 'nextClassCount',
-              'homeroomTeachers', 'considerationTags', 'updatedAt', 'activePlanId'
+              'homeroomTeachers', 'considerationTags', 'updatedAt', 'activePlanId', 'useAcademicLevel'
             ]))
           ||
           // Action 2: Joined teacher updates operational settings (quota, teachers, tags, next class count)

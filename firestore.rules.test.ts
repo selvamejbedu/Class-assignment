@@ -160,4 +160,14 @@ export const DIRTY_DOZEN_TESTS: AdversarialTestCase[] = [
     expectedResult: 'PERMISSION_DENIED',
     enforcedByRule: 'isValidAssignmentPlan() enforces nextClassCount <= 12 and hasOnly([...])',
   },
+  {
+    id: 16,
+    name: 'Non-Owner Teacher Cannot Toggle useAcademicLevel',
+    operation: 'update',
+    path: '/rooms/y2025_g5_p2025',
+    auth: { uid: 'teacher_2', email_verified: true },
+    payload: { useAcademicLevel: true },
+    expectedResult: 'PERMISSION_DENIED',
+    enforcedByRule: 'Action 2 teacher affectedKeys() excludes useAcademicLevel; only Action 1 owner may update it',
+  },
 ];

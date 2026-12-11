@@ -71,6 +71,10 @@
           "enum": ["default", "plan_1", "plan_2", "plan_3"],
           "description": "현재 활성화된 편성안 ID"
         },
+        "useAcademicLevel": {
+          "type": "boolean",
+          "description": "학생 성적(학업수준 상/중/하) 입력·균등편성 활성화 여부 (미설정 시 false)"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

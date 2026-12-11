@@ -1,5 +1,7 @@
 export type Gender = '남' | '여';
 
+export type AcademicLevel = '상' | '중' | '하' | '';
+
 export type ClassStatus = 'not_started' | 'in_progress' | 'completed';
 
 export type WorkspaceTab = 'setup' | 'input' | 'dashboard' | 'export';
@@ -19,6 +21,7 @@ export interface StudentRecord {
   currentClass: number;
   name: string;
   gender: Gender;
+  academicLevel?: AcademicLevel;
   assignedClass: number; // 0 = 미배정, 1..N = 신학년도 배정반
   addressApt?: string; // 주소(아파트)
   addressDetail?: string; // 번지(동/호)
@@ -97,6 +100,7 @@ export interface GradeRoom {
   ownerId: string;
   ownerName: string;
   activePlanId?: AssignmentPlanId;
+  useAcademicLevel?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -176,6 +180,7 @@ export interface NewClassStats {
   transferredOut: number;
   specialEd: number;
   tagCounts: Record<string, number>;
+  academicCounts: { high: number; mid: number; low: number; unset: number };
   students: StudentRecord[];
   isOverQuota: boolean;
 }

@@ -20,6 +20,7 @@ import {
   DEFAULT_SCHOOL_NAME,
   hasTransferNote,
   isTransferTag,
+  type AcademicLevel,
   type AssignmentPlan,
   type AssignmentPlanId,
   type AssignmentPlanSlotId,
@@ -96,12 +97,18 @@ function sanitizeStudent(s: StudentRecord, classNumber: number, idx: number): St
   const primaryPhone = clampString(guardian1Phone || guardian2Phone || s.parentPhone || '', 40);
   const cleanNote = clampString(s.note, 200);
 
+  const cleanAcademicLevel: AcademicLevel =
+    s.academicLevel === '상' || s.academicLevel === '중' || s.academicLevel === '하'
+      ? s.academicLevel
+      : '';
+
   return {
     id: clampString(s.id || `c${classNumber}_s${idx + 1}_${Date.now()}`, 64),
     studentNumber: Number.isFinite(s.studentNumber) && s.studentNumber > 0 ? Math.floor(s.studentNumber) : idx + 1,
     currentClass: classNumber,
     name: clampString(s.name, 40),
     gender: s.gender === '여' ? '여' : '남',
+    academicLevel: cleanAcademicLevel,
     assignedClass: Number.isFinite(s.assignedClass) && s.assignedClass >= 0 ? Math.floor(s.assignedClass) : 0,
     addressApt,
     addressDetail,
@@ -135,6 +142,7 @@ export interface CreateRoomInput {
   nextClassCount: number;
   homeroomTeachers: string[];
   considerationTags?: string[];
+  useAcademicLevel?: boolean;
   initialPlans?: Array<{
     label: string;
     nextClassCount: number;
@@ -242,6 +250,7 @@ export async function createGradeRoom(input: CreateRoomInput, user: User): Promi
     considerationTags: tags,
     ownerId: user.uid,
     ownerName: displayName,
+    useAcademicLevel: Boolean(input.useAcademicLevel),
     createdAt: now,
     updatedAt: now,
   });
@@ -819,6 +828,7 @@ export async function updateRoomConfig(
     nextClassCount: number;
     homeroomTeachers: string[];
     considerationTags: string[];
+    useAcademicLevel?: boolean;
   },
   user: User,
   existingSheets: ClassSheet[],
@@ -864,6 +874,9 @@ export async function updateRoomConfig(
     roomPatch.classCount = targetClassCount;
     if (nextSchoolName.length >= 1) {
       roomPatch.schoolName = nextSchoolName;
+    }
+    if (!user.isAnonymous && typeof updates.useAcademicLevel === 'boolean') {
+      roomPatch.useAcademicLevel = updates.useAcademicLevel;
     }
   }
   batch.update(roomRef, roomPatch);

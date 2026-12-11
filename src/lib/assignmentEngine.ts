@@ -4,6 +4,7 @@ import {
   hasTransferNote,
   isTransferStudent,
   isTransferTag,
+  type AcademicLevel,
   type ClassSheet,
   type ConflictAlert,
   type CrossTabRow,
@@ -100,12 +101,31 @@ function detectGender(val: string): Gender {
   return '남';
 }
 
+export function normalizeAcademicLevel(val: string | undefined | null): AcademicLevel {
+  const compact = (val ?? '').replace(/\s+/g, '').trim();
+  if (!compact) return '';
+  const lower = compact.toLowerCase();
+  if (compact === '상' || compact === '우수' || lower === 'a' || compact === '1') {
+    return '상';
+  }
+  if (compact === '중' || compact === '보통' || lower === 'b' || compact === '2') {
+    return '중';
+  }
+  if (compact === '하' || compact === '노력' || compact === '기초' || lower === 'c' || compact === '3') {
+    return '하';
+  }
+  return '';
+}
+
 function isHeaderRow(cells: string[]): boolean {
   const joined = cells.join(' ');
   return (
     (joined.includes('성명') || joined.includes('이름') || joined.includes('학생명') || joined.includes('학생')) &&
     (joined.includes('번호') ||
       joined.includes('성별') ||
+      joined.includes('성적') ||
+      joined.includes('학업') ||
+      joined.includes('수준') ||
       joined.includes('비고') ||
       joined.includes('전화') ||
       joined.includes('주소') ||
@@ -162,6 +182,7 @@ export function parsePastedStudents(
   const colNum = findCol(['번호', '연번'], ['전화']);
   const colName = findCol(['학생명', '성명', '이름'], ['동거', '분리', '담임', '보호자', '함께', '합반']);
   const colGender = findCol(['성별', '남/여']);
+  const colAcademicLevel = findCol(['학업수준', '성적', '학업', '수준', '상중하', '등급']);
   const colAddressApt = findCol(['주소(아파트)', '아파트', '집주소', '주소'], ['번지', '동/호', '상세']);
   const colAddressDetail = findCol(['번지', '동/호', '동호', '상세주소']);
   const colCohabiting = findCol(['동거학생', '동거', '형제']);
@@ -187,6 +208,7 @@ export function parsePastedStudents(
     let studentNumber = startNumber + idx;
     let name = '';
     let gender: Gender = '남';
+    let academicLevel: AcademicLevel = '';
     let addressApt = '';
     let addressDetail = '';
     let cohabitingStudent = '';
@@ -205,6 +227,7 @@ export function parsePastedStudents(
       }
       name = cols[colName] || '';
       if (colGender >= 0) gender = detectGender(cols[colGender] || '');
+      if (colAcademicLevel >= 0) academicLevel = normalizeAcademicLevel(cols[colAcademicLevel] || '');
       if (colAddressApt >= 0) addressApt = cols[colAddressApt] || '';
       if (colAddressDetail >= 0) addressDetail = cols[colAddressDetail] || '';
       if (colCohabiting >= 0) cohabitingStudent = cols[colCohabiting] || '';
@@ -370,6 +393,7 @@ export function parsePastedStudents(
       currentClass,
       name,
       gender,
+      academicLevel,
       assignedClass: 0,
       addressApt: cleanApt,
       addressDetail: cleanDetail,
@@ -551,6 +575,17 @@ export function analyzeGrade(
         : assigned.filter((s) => s.considerations.includes(tag)).length;
     }
 
+    let acHigh = 0;
+    let acMid = 0;
+    let acLow = 0;
+    let acUnset = 0;
+    for (const s of assigned) {
+      if (s.academicLevel === '상') acHigh++;
+      else if (s.academicLevel === '중') acMid++;
+      else if (s.academicLevel === '하') acLow++;
+      else acUnset++;
+    }
+
     newClasses.push({
       classNumber: nc,
       total: assigned.length,
@@ -561,6 +596,7 @@ export function analyzeGrade(
       transferredOut,
       specialEd,
       tagCounts,
+      academicCounts: { high: acHigh, mid: acMid, low: acLow, unset: acUnset },
       students: assigned,
       isOverQuota: quotaCount > maxStudentsPerClass,
     });
@@ -1277,6 +1313,7 @@ function computeStudentPriorityScore(
   s: StudentRecord,
   nameCounts: Record<string, number>,
   exactSimilarIds?: Set<string>,
+  useAcademicLevel = false,
 ): number {
   let score = 0;
   if (s.considerations.includes('특수학급')) score += 100;
@@ -1288,6 +1325,7 @@ function computeStudentPriorityScore(
   if (s.considerations.includes('폭력성') || s.considerations.includes('생활지도')) score += 45;
   if (s.considerations.includes('학부모')) score += 35;
   if (isTransferStudent(s)) score += 30;
+  if (useAcademicLevel && (s.academicLevel === '상' || s.academicLevel === '하')) score += 20;
   score += s.considerations.length * 12;
   return score;
 }
@@ -1296,9 +1334,10 @@ function computeUnitPriority(
   unit: StudentRecord[],
   nameCounts: Record<string, number>,
   exactSimilarIds?: Set<string>,
+  useAcademicLevel = false,
 ): number {
   const maxP = Math.max(
-    ...unit.map((s) => computeStudentPriorityScore(s, nameCounts, exactSimilarIds)),
+    ...unit.map((s) => computeStudentPriorityScore(s, nameCounts, exactSimilarIds, useAcademicLevel)),
   );
   return maxP + (unit.length > 1 ? 90 + unit.length * 15 : 0);
 }
@@ -1308,6 +1347,7 @@ interface BalanceTargets {
   originGenderMaxTarget: Record<string, number>;
   totalInQuotaMaxTarget: number;
   totalGenderMaxTarget: Record<Gender, number>;
+  academicLevelMaxTarget: Record<'상' | '중' | '하', number>;
 }
 
 function buildBalanceTargets(
@@ -1319,6 +1359,7 @@ function buildBalanceTargets(
   const originGenderCounts: Record<string, number> = {};
   let totalInQuota = 0;
   const totalGenderCounts: Record<Gender, number> = { 남: 0, 여: 0 };
+  const academicCounts: Record<'상' | '중' | '하', number> = { 상: 0, 중: 0, 하: 0 };
 
   for (const s of allStudents) {
     originCounts[s.currentClass] = (originCounts[s.currentClass] || 0) + 1;
@@ -1326,6 +1367,9 @@ function buildBalanceTargets(
     originGenderCounts[ogKey] = (originGenderCounts[ogKey] || 0) + 1;
     if (!s.isOutOfQuota) totalInQuota++;
     totalGenderCounts[s.gender] = (totalGenderCounts[s.gender] || 0) + 1;
+    if (s.academicLevel === '상' || s.academicLevel === '중' || s.academicLevel === '하') {
+      academicCounts[s.academicLevel]++;
+    }
   }
 
   const originMaxTarget: Record<number, number> = {};
@@ -1346,6 +1390,11 @@ function buildBalanceTargets(
       남: Math.ceil(totalGenderCounts['남'] / safeClassCount),
       여: Math.ceil(totalGenderCounts['여'] / safeClassCount),
     },
+    academicLevelMaxTarget: {
+      상: Math.ceil(academicCounts['상'] / safeClassCount),
+      중: Math.ceil(academicCounts['중'] / safeClassCount),
+      하: Math.ceil(academicCounts['하'] / safeClassCount),
+    },
   };
 }
 
@@ -1357,11 +1406,12 @@ function sortUnitsWithRandomTieBreak(
   units: StudentRecord[][],
   nameCounts: Record<string, number>,
   exactSimilarIds: Set<string>,
+  useAcademicLevel = false,
 ): StudentRecord[][] {
   return units
     .map((unit) => ({
       unit,
-      priority: computeUnitPriority(unit, nameCounts, exactSimilarIds),
+      priority: computeUnitPriority(unit, nameCounts, exactSimilarIds, useAcademicLevel),
       rand: Math.random(),
     }))
     .sort((a, b) => b.priority - a.priority || a.rand - b.rand)
@@ -1375,6 +1425,7 @@ function evaluateUnitPlacementCost(
   balanceTargets: BalanceTargets,
   togetherPartnersByStudentId: Record<string, StudentRecord[]> | undefined,
   allStudents: StudentRecord[],
+  useAcademicLevel = false,
 ): number {
   const unitIds = new Set(unit.map((s) => s.id));
   const simMembers = [...existingMembers];
@@ -1386,9 +1437,9 @@ function evaluateUnitPlacementCost(
       (togetherPartnersByStudentId?.[s.id] ?? []).map((p) => p.id),
     );
 
-    // 1. Hard penalties (must strictly exceed sum of all Rank 2 balance caps = 27000)
+    // 1. Hard penalties (must strictly exceed sum of all Rank 2 balance caps = 8000+7000+6000+6000+5500 = 32500)
     if (!s.isOutOfQuota && quotaMembers >= maxStudentsPerClass) {
-      cost += 100000;
+      cost += 150000;
     }
     // Separation / twin conflict (bidirectional check)
     const hasSepConflict = simMembers.some(
@@ -1397,11 +1448,11 @@ function evaluateUnitPlacementCost(
         m.separationTargets.some((t) => matchesSeparationTarget(s, t, allStudents)),
     );
     if (hasSepConflict) {
-      cost += 60000;
+      cost += 90000;
     }
     // Homonym conflict
     if (simMembers.some((m) => m.name.trim() === s.name.trim())) {
-      cost += 40000;
+      cost += 60000;
     }
     // Implicit twin separation (skip members of the same together unit)
     if (s.considerations.includes('쌍둥이')) {
@@ -1415,7 +1466,7 @@ function evaluateUnitPlacementCost(
             (m.cohabitingStudent && m.cohabitingStudent.includes(s.name.trim()))),
       );
       if (hasLikelyTwin) {
-        cost += 28000;
+        cost += 45000;
       }
     }
 
@@ -1424,6 +1475,14 @@ function evaluateUnitPlacementCost(
     const sameOriginGenderCount = simMembers.filter(
       (m) => m.currentClass === s.currentClass && m.gender === s.gender,
     ).length;
+    const validAcLevel =
+      useAcademicLevel &&
+      (s.academicLevel === '상' || s.academicLevel === '중' || s.academicLevel === '하')
+        ? s.academicLevel
+        : null;
+    const sameAcademicLevelCount = validAcLevel
+      ? simMembers.filter((m) => m.academicLevel === validAcLevel).length
+      : 0;
 
     // 2. Absolute balance upper-bound caps (outrank similar names)
     const originGenderTarget =
@@ -1443,6 +1502,9 @@ function evaluateUnitPlacementCost(
     if (sameGenderCount + 1 > balanceTargets.totalGenderMaxTarget[s.gender]) {
       cost += 6000;
     }
+    if (validAcLevel && sameAcademicLevelCount + 1 > balanceTargets.academicLevelMaxTarget[validAcLevel]) {
+      cost += 5500;
+    }
 
     // 3. Similar Korean name dispersion
     for (const m of simMembers) {
@@ -1456,6 +1518,9 @@ function evaluateUnitPlacementCost(
     // 4. Soft balance terms
     cost += sameOriginGenderCount * 420;
     cost += sameOriginCount * 320;
+    if (validAcLevel) {
+      cost += sameAcademicLevelCount * 280;
+    }
 
     if (isTransferStudent(s)) {
       const sameTransferCount = simMembers.filter((m) => isTransferStudent(m)).length;
@@ -1497,6 +1562,7 @@ function pickBalancedTargetClass(
   togetherPartnersByStudentId: Record<string, StudentRecord[]>,
   allStudents: StudentRecord[],
   fallbackIdx: number,
+  useAcademicLevel = false,
 ): number {
   const costs = new Array<number>(nextClassCount);
   let minCost = Number.POSITIVE_INFINITY;
@@ -1509,6 +1575,7 @@ function pickBalancedTargetClass(
       balanceTargets,
       togetherPartnersByStudentId,
       allStudents,
+      useAcademicLevel,
     );
     costs[c] = cost;
     if (cost < minCost) minCost = cost;
@@ -1601,6 +1668,7 @@ function rebalanceBuckets(
   maxStudentsPerClass: number,
   togetherPartnersByStudentId: Record<string, StudentRecord[]>,
   allStudents: StudentRecord[],
+  useAcademicLevel = false,
 ): void {
   const bLen = buckets.length;
   if (bLen <= 1) return;
@@ -1637,6 +1705,7 @@ function rebalanceBuckets(
   const sOriginIdx = new Int32Array(N);
   const sOgIdx = new Int32Array(N);
   const sGenderIdx = new Uint8Array(N);
+  const sAcademicIdx = new Int8Array(N);
   const sOutOfQuota = new Uint8Array(N);
   const sSolo = new Uint8Array(N);
   const sNameKey: string[] = new Array(N);
@@ -1646,6 +1715,14 @@ function rebalanceBuckets(
     sOriginIdx[i] = originClassToIdx.get(s.currentClass) ?? 0;
     sOgIdx[i] = ogKeyToIdx.get(`${s.currentClass}_${s.gender}`) ?? 0;
     sGenderIdx[i] = s.gender === '남' ? 0 : 1;
+    sAcademicIdx[i] =
+      useAcademicLevel && s.academicLevel === '상'
+        ? 0
+        : useAcademicLevel && s.academicLevel === '중'
+          ? 1
+          : useAcademicLevel && s.academicLevel === '하'
+            ? 2
+            : -1;
     sOutOfQuota[i] = s.isOutOfQuota ? 1 : 0;
     sSolo[i] = (togetherPartnersByStudentId[s.id]?.length ?? 0) === 0 ? 1 : 0;
     sNameKey[i] = s.name.trim();
@@ -1707,6 +1784,11 @@ function rebalanceBuckets(
   const ogCounts = Array.from({ length: ogLen }, () => new Array<number>(bLen).fill(0));
   const oCounts = Array.from({ length: oLen }, () => new Array<number>(bLen).fill(0));
   const gCounts = [new Array<number>(bLen).fill(0), new Array<number>(bLen).fill(0)];
+  const acCounts = [
+    new Array<number>(bLen).fill(0),
+    new Array<number>(bLen).fill(0),
+    new Array<number>(bLen).fill(0),
+  ];
   const qCounts = new Array<number>(bLen).fill(0);
 
   for (let c = 0; c < bLen; c++) {
@@ -1714,6 +1796,7 @@ function rebalanceBuckets(
       ogCounts[sOgIdx[sIdx]][c]++;
       oCounts[sOriginIdx[sIdx]][c]++;
       gCounts[sGenderIdx[sIdx]][c]++;
+      if (sAcademicIdx[sIdx] >= 0) acCounts[sAcademicIdx[sIdx]][c]++;
       if (!sOutOfQuota[sIdx]) qCounts[c]++;
     }
   }
@@ -1746,11 +1829,12 @@ function rebalanceBuckets(
     return sum;
   };
 
-  const MAX_ITERATIONS = 80;
+  const MAX_ITERATIONS = 90;
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     const ogStats = ogCounts.map(buildDimStats);
     const oStats = oCounts.map(buildDimStats);
     const gStats = gCounts.map(buildDimStats);
+    const acStats = useAcademicLevel ? acCounts.map(buildDimStats) : null;
     const qStats = buildDimStats(qCounts);
 
     let hasImbalanceOverOne = qStats.max - qStats.min > 1;
@@ -1778,6 +1862,14 @@ function rebalanceBuckets(
         }
       }
     }
+    if (!hasImbalanceOverOne && acStats) {
+      for (let i = 0; i < 3; i++) {
+        if (acStats[i].max - acStats[i].min > 1) {
+          hasImbalanceOverOne = true;
+          break;
+        }
+      }
+    }
     if (!hasImbalanceOverOne) break;
 
     let bestTotalDelta = 0;
@@ -1792,6 +1884,7 @@ function rebalanceBuckets(
       og: number,
       o: number,
       g: number,
+      ac: number,
       isInQ: boolean,
     ): number => {
       let d = 0;
@@ -1819,6 +1912,16 @@ function rebalanceBuckets(
       d += (Math.max(0, gNewSpread - 1) - Math.max(0, gSt.max - gSt.min - 1)) * 50_000;
       d += 2 * (gV2 - gV1 + 1) * 250;
 
+      // academicLevel (5th dimension, unset -1 ignored)
+      if (acStats && ac >= 0) {
+        const acV1 = acCounts[ac][src];
+        const acV2 = acCounts[ac][dst];
+        const acSt = acStats[ac];
+        const acNewSpread = computeSpreadAfterDelta(acV1, acV2, acSt.min, acSt.max, acSt.cntMin, acSt.cntMax);
+        d += (Math.max(0, acNewSpread - 1) - Math.max(0, acSt.max - acSt.min - 1)) * 35_000;
+        d += 2 * (acV2 - acV1 + 1) * 200;
+      }
+
       // inQuota
       if (isInQ) {
         const qV1 = qCounts[src];
@@ -1836,10 +1939,12 @@ function rebalanceBuckets(
       ogA: number,
       oA: number,
       gA: number,
+      acA: number,
       inQA: boolean,
       ogB: number,
       oB: number,
       gB: number,
+      acB: number,
       inQB: boolean,
     ): number => {
       let d = 0;
@@ -1892,6 +1997,25 @@ function rebalanceBuckets(
         d += 2 * (b2 - b1 + 1) * 250;
       }
 
+      if (acStats && acA !== acB) {
+        if (acA >= 0) {
+          const a1 = acCounts[acA][src];
+          const a2 = acCounts[acA][dst];
+          const stA = acStats[acA];
+          const spA = computeSpreadAfterDelta(a1, a2, stA.min, stA.max, stA.cntMin, stA.cntMax);
+          d += (Math.max(0, spA - 1) - Math.max(0, stA.max - stA.min - 1)) * 35_000;
+          d += 2 * (a2 - a1 + 1) * 200;
+        }
+        if (acB >= 0) {
+          const b1 = acCounts[acB][dst];
+          const b2 = acCounts[acB][src];
+          const stB = acStats[acB];
+          const spB = computeSpreadAfterDelta(b1, b2, stB.min, stB.max, stB.cntMin, stB.cntMax);
+          d += (Math.max(0, spB - 1) - Math.max(0, stB.max - stB.min - 1)) * 35_000;
+          d += 2 * (b2 - b1 + 1) * 200;
+        }
+      }
+
       if (inQA !== inQB) {
         const q1 = inQA ? qCounts[src] : qCounts[dst];
         const q2 = inQA ? qCounts[dst] : qCounts[src];
@@ -1924,6 +2048,7 @@ function rebalanceBuckets(
             sOgIdx[idxA],
             sOriginIdx[idxA],
             sGenderIdx[idxA],
+            sAcademicIdx[idxA],
             inQA,
           );
           if (balDelta > 0 || balDelta > bestTotalDelta + 4000) continue;
@@ -1957,6 +2082,7 @@ function rebalanceBuckets(
           const ogA = sOgIdx[idxA];
           const oA = sOriginIdx[idxA];
           const gA = sGenderIdx[idxA];
+          const acA = sAcademicIdx[idxA];
           const inQA = !sOutOfQuota[idxA];
 
           for (const dstPos of dstOrder) {
@@ -1965,8 +2091,9 @@ function rebalanceBuckets(
             const ogB = sOgIdx[idxB];
             const oB = sOriginIdx[idxB];
             const gB = sGenderIdx[idxB];
+            const acB = sAcademicIdx[idxB];
             const inQB = !sOutOfQuota[idxB];
-            if (ogA === ogB && inQA === inQB) continue;
+            if (ogA === ogB && inQA === inQB && (!useAcademicLevel || acA === acB)) continue;
 
             const balDelta = evalSwapBalanceDelta(
               src,
@@ -1974,10 +2101,12 @@ function rebalanceBuckets(
               ogA,
               oA,
               gA,
+              acA,
               inQA,
               ogB,
               oB,
               gB,
+              acB,
               inQB,
             );
             if (balDelta > 0 || balDelta > bestTotalDelta + 4000) continue;
@@ -2028,6 +2157,10 @@ function rebalanceBuckets(
       oCounts[sOriginIdx[movedIdx]][bestAction.dst]++;
       gCounts[sGenderIdx[movedIdx]][bestAction.src]--;
       gCounts[sGenderIdx[movedIdx]][bestAction.dst]++;
+      if (sAcademicIdx[movedIdx] >= 0) {
+        acCounts[sAcademicIdx[movedIdx]][bestAction.src]--;
+        acCounts[sAcademicIdx[movedIdx]][bestAction.dst]++;
+      }
       if (!sOutOfQuota[movedIdx]) {
         qCounts[bestAction.src]--;
         qCounts[bestAction.dst]++;
@@ -2060,6 +2193,15 @@ function rebalanceBuckets(
       gCounts[sGenderIdx[idxB]][bestAction.dst]--;
       gCounts[sGenderIdx[idxB]][bestAction.src]++;
 
+      if (sAcademicIdx[idxA] >= 0) {
+        acCounts[sAcademicIdx[idxA]][bestAction.src]--;
+        acCounts[sAcademicIdx[idxA]][bestAction.dst]++;
+      }
+      if (sAcademicIdx[idxB] >= 0) {
+        acCounts[sAcademicIdx[idxB]][bestAction.dst]--;
+        acCounts[sAcademicIdx[idxB]][bestAction.src]++;
+      }
+
       if (!sOutOfQuota[idxA]) {
         qCounts[bestAction.src]--;
         qCounts[bestAction.dst]++;
@@ -2080,13 +2222,15 @@ function rebalanceBuckets(
  * 3. Zero same-class homonyms & Korean phonetic similar-name dispersion
  * 4. Zero same-class separation/twin targets
  * 5. Always assigns connected 함께배정 groups into the same class
- * 6. Even distribution of consideration tags (특수학급, 다문화, 기초학습부진, 생활지도 등) & original classes
+ * 6. Even distribution of consideration tags (특수학급, 다문화, 기초학습부진, 생활지도 등), original classes, and optional 학업수준(상/중/하)
  */
 export function autoAssignClasses(
   sheets: ClassSheet[],
   nextClassCount: number,
   maxStudentsPerClass: number,
+  options?: { useAcademicLevel?: boolean },
 ): ClassSheet[] {
+  const useAcademicLevel = Boolean(options?.useAcademicLevel);
   const cloned: ClassSheet[] = sheets.map((sheet) => ({
     ...sheet,
     students: sheet.students.map((s) => ({
@@ -2113,7 +2257,12 @@ export function autoAssignClasses(
     homonymNames,
   );
 
-  const units = sortUnitsWithRandomTieBreak(rawUnits, nameCounts, exactSimilarIds);
+  const units = sortUnitsWithRandomTieBreak(
+    rawUnits,
+    nameCounts,
+    exactSimilarIds,
+    useAcademicLevel,
+  );
   const buckets: StudentRecord[][] = Array.from({ length: nextClassCount }, () => []);
 
   for (let unitIdx = 0; unitIdx < units.length; unitIdx++) {
@@ -2127,6 +2276,7 @@ export function autoAssignClasses(
       togetherPartnersByStudentId,
       allStudents,
       unitIdx,
+      useAcademicLevel,
     );
 
     for (const student of unit) {
@@ -2140,6 +2290,7 @@ export function autoAssignClasses(
     maxStudentsPerClass,
     togetherPartnersByStudentId,
     allStudents,
+    useAcademicLevel,
   );
 
   return cloned;
@@ -2155,9 +2306,10 @@ export function autoAssignSingleClass(
   targetClassNumber: number,
   nextClassCount: number,
   maxStudentsPerClass: number,
-  options?: { onlyUnassigned?: boolean },
+  options?: { onlyUnassigned?: boolean; useAcademicLevel?: boolean },
 ): ClassSheet[] {
   const onlyUnassigned = options?.onlyUnassigned ?? true;
+  const useAcademicLevel = Boolean(options?.useAcademicLevel);
 
   const cloned: ClassSheet[] = sheets.map((sheet) => ({
     ...sheet,
@@ -2230,6 +2382,7 @@ export function autoAssignSingleClass(
     rawUnitsToAssign,
     nameCounts,
     exactSimilarIds,
+    useAcademicLevel,
   );
 
   for (let unitIdx = 0; unitIdx < unitsToAssign.length; unitIdx++) {
@@ -2243,6 +2396,7 @@ export function autoAssignSingleClass(
       togetherPartnersByStudentId,
       allStudents,
       unitIdx,
+      useAcademicLevel,
     );
 
     for (const student of unit) {
@@ -2264,6 +2418,7 @@ export function generateSampleGradeSheets(
   homeroomTeachers: string[],
   userUid: string,
   userName: string,
+  useAcademicLevel = false,
 ): ClassSheet[] {
   const boyNames = [
     '김서준', '이도윤', '박시우', '최하준', '정주원', '강지호', '조유준', '윤은우', '장민준', '임선우',
@@ -2292,6 +2447,11 @@ export function generateSampleGradeSheets(
 
   const fatherFirstNames = ['민수', '영철', '성훈', '지훈', '현우', '재현', '동현', '승호', '태훈', '준영'];
   const motherFirstNames = ['지영', '수진', '은정', '미영', '현정', '서영', '혜진', '유진', '선영', '소연'];
+  // 25% 상 (5), 50% 중 (9), 25% 하 (4) per 18-student class
+  const sampleAcademicCycle: AcademicLevel[] = [
+    '상', '중', '중', '하', '상', '중', '중', '상', '하', '하',
+    '중', '중', '상', '중', '중', '상', '중', '하',
+  ];
 
   const sheets: ClassSheet[] = [];
   let boyIdx = 0;
@@ -2389,6 +2549,9 @@ export function generateSampleGradeSheets(
       const addrObj = apartments[(c * 3 + num) % apartments.length];
       const guardian1Phone = `010-${phone1Mid}-${phone1End}`;
       const guardian2Phone = `010-${phone2Mid}-${phone2End}`;
+      const academicLevel: AcademicLevel = useAcademicLevel
+        ? sampleAcademicCycle[(num - 1 + (c - 1) * 5) % sampleAcademicCycle.length]
+        : '';
 
       students.push({
         id: `sample_c${c}_n${num}`,
@@ -2396,6 +2559,7 @@ export function generateSampleGradeSheets(
         currentClass: c,
         name,
         gender: isBoy ? '남' : '여',
+        academicLevel,
         assignedClass: 0,
         addressApt: addrObj.apt,
         addressDetail: addrObj.detail,

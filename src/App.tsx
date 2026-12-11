@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ClipboardList,
   FileOutput,
+  HelpCircle,
   Info,
   LayoutGrid,
   Link2,
@@ -59,6 +60,7 @@ import {
   type PlanCreateStartMode,
 } from './components/AssignmentPlanModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { OnboardingGuideModal } from './components/OnboardingGuideModal';
 
 function parseInviteFromUrl(): InviteRoomTarget | null {
   if (typeof window === 'undefined') return null;
@@ -133,6 +135,7 @@ function AppShell() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('dashboard');
   const [selectedClass, setSelectedClass] = useState<number>(1);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('sindong_sidebar_collapsed') === 'true';
@@ -650,6 +653,7 @@ function AppShell() {
           sheets,
           payload.nextClassCount,
           payload.maxStudentsPerClass,
+          { useAcademicLevel: Boolean(room.useAcademicLevel) },
         );
         for (const sh of assignedSheets) {
           for (const st of sh.students) {
@@ -1067,43 +1071,65 @@ function AppShell() {
           </div>
         </nav>
 
-        {/* Bottom Teacher Profile */}
+        {/* Bottom Teacher Profile & Guide */}
         <div
-          className={`p-3 border-t border-[var(--color-border-subtle)] flex items-center gap-2 ${
-            sidebarCollapsed ? 'justify-center' : 'justify-between'
+          className={`p-3 border-t border-[var(--color-border-subtle)] ${
+            sidebarCollapsed ? 'flex flex-col items-center gap-1.5' : 'space-y-2.5'
           }`}
         >
           {sidebarCollapsed ? (
-            <button
-              type="button"
-              onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
-              className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer"
-              title={
-                user.isAnonymous
-                  ? `나가기 (${user.displayName || '담임교사'})`
-                  : `로그아웃 (${user.displayName || user.email})`
-              }
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          ) : (
             <>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--color-text-primary)] truncate">
-                  {user.displayName || (user.isAnonymous ? '담임교사' : '교사')}
-                </div>
-                <div className="text-2xs text-[var(--color-text-muted)] truncate">
-                  {user.isAnonymous ? '초대 링크 참여' : user.email}
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={() => setOnboardingOpen(true)}
+                className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-primary-soft)] transition-colors duration-150 cursor-pointer"
+                title="사용 안내"
+                aria-label="사용 안내"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
-                className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer shrink-0"
-                title={user.isAnonymous ? '나가기' : '로그아웃'}
+                className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer"
+                title={
+                  user.isAnonymous
+                    ? `나가기 (${user.displayName || '담임교사'})`
+                    : `로그아웃 (${user.displayName || user.email})`
+                }
               >
                 <LogOut className="w-4 h-4" />
               </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setOnboardingOpen(true)}
+                className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+              >
+                <HelpCircle className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
+                <span>사용 안내</span>
+              </button>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--color-text-primary)] truncate">
+                    {user.displayName || (user.isAnonymous ? '담임교사' : '교사')}
+                  </div>
+                  <div className="text-2xs text-[var(--color-text-muted)] truncate">
+                    {user.isAnonymous ? '초대 링크 참여' : user.email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
+                  className="p-2 rounded-lg text-[var(--color-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors duration-150 cursor-pointer shrink-0"
+                  title={user.isAnonymous ? '나가기' : '로그아웃'}
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
             </>
           )}
         </div>
@@ -1219,23 +1245,37 @@ function AppShell() {
               })}
             </div>
 
-            <div className="p-3 border-t border-[var(--color-border-subtle)] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--color-text-primary)] truncate">
-                  {user.displayName || (user.isAnonymous ? '담임교사' : '교사')}
-                </div>
-                <div className="text-2xs text-[var(--color-text-muted)] truncate">
-                  {user.isAnonymous ? '초대 링크 참여' : user.email}
-                </div>
-              </div>
+            <div className="p-3 border-t border-[var(--color-border-subtle)] space-y-2.5">
               <button
                 type="button"
-                onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
-                className="h-9 inline-flex items-center gap-1 px-2.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 shrink-0"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setOnboardingOpen(true);
+                }}
+                className="w-full h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-xs font-medium text-[var(--color-text-primary)]"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                {user.isAnonymous ? '나가기' : '로그아웃'}
+                <HelpCircle className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                <span>사용 안내</span>
               </button>
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--color-text-primary)] truncate">
+                    {user.displayName || (user.isAnonymous ? '담임교사' : '교사')}
+                  </div>
+                  <div className="text-2xs text-[var(--color-text-muted)] truncate">
+                    {user.isAnonymous ? '초대 링크 참여' : user.email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => requestWithUnsavedGuard(() => void signOutUser())}
+                  className="h-9 inline-flex items-center gap-1 px-2.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  {user.isAnonymous ? '나가기' : '로그아웃'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1283,6 +1323,16 @@ function AppShell() {
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setOnboardingOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-xs font-medium text-[var(--color-text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
+                title="사용 안내"
+                aria-label="사용 안내"
+              >
+                <HelpCircle className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
+                <span className="hidden sm:inline">사용 안내</span>
+              </button>
               <button
                 type="button"
                 onClick={toggleDarkMode}
@@ -1494,6 +1544,11 @@ function AppShell() {
           action?.();
         }}
         onCancel={() => setPendingLeaveAction(null)}
+      />
+
+      <OnboardingGuideModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
       />
 
       {/* Status-Typed Notification Toast */}

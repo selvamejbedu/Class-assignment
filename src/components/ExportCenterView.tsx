@@ -1928,6 +1928,100 @@ export function ExportCenterView({
                 </tbody>
               </table>
             </div>
+
+            {Boolean(room.useAcademicLevel) && (() => {
+              const highCounts = analysis.newClasses.map((nc) => nc.academicCounts.high);
+              const midCounts = analysis.newClasses.map((nc) => nc.academicCounts.mid);
+              const lowCounts = analysis.newClasses.map((nc) => nc.academicCounts.low);
+              const unsetCounts = analysis.newClasses.map((nc) => nc.academicCounts.unset);
+              const totalUnset = unsetCounts.reduce((a, b) => a + b, 0);
+              const acRows = [
+                { label: '상', counts: highCounts, total: highCounts.reduce((a, b) => a + b, 0) },
+                { label: '중', counts: midCounts, total: midCounts.reduce((a, b) => a + b, 0) },
+                { label: '하', counts: lowCounts, total: lowCounts.reduce((a, b) => a + b, 0) },
+                ...(totalUnset > 0
+                  ? [{ label: '미입력', counts: unsetCounts, total: totalUnset }]
+                  : []),
+              ];
+              const colTotals = analysis.newClasses.map(
+                (nc) =>
+                  nc.academicCounts.high +
+                  nc.academicCounts.mid +
+                  nc.academicCounts.low +
+                  nc.academicCounts.unset,
+              );
+              const grandTotal = colTotals.reduce((a, b) => a + b, 0);
+
+              return (
+                <div>
+                  <h3 className="text-sm font-bold text-[#111827] mb-2">
+                    3. 신학년도 학급별 학업수준(상·중·하) 분포 현황
+                  </h3>
+                  <table className="export-doc-table table-fixed text-xs">
+                    <colgroup>
+                      <col className="w-44" />
+                      {analysis.newClasses.map((nc) => (
+                        <col key={`t3-col-${nc.classNumber}`} />
+                      ))}
+                      <col className="w-20" />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th className="px-3 py-[var(--cell-py)] text-left">
+                          학업수준
+                        </th>
+                        {analysis.newClasses.map((nc) => (
+                          <th
+                            key={nc.classNumber}
+                            className="px-[var(--cell-px)] py-[var(--cell-py)] text-center"
+                          >
+                            {getNewClassLabel(nc.classNumber)}
+                          </th>
+                        ))}
+                        <th className="export-doc-cell-accent px-[var(--cell-px)] py-[var(--cell-py)] text-center">
+                          합계
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono-num">
+                      {acRows.map((row) => (
+                        <tr key={row.label}>
+                          <td className="px-3 py-[var(--cell-py)] font-semibold">
+                            {row.label}
+                          </td>
+                          {row.counts.map((val, idx) => (
+                            <td
+                              key={idx}
+                              className={`px-[var(--cell-px)] py-[var(--cell-py)] text-center ${
+                                val > 0 ? 'font-semibold text-[#111827]' : 'text-[#6B7280]'
+                              }`}
+                            >
+                              {val}
+                            </td>
+                          ))}
+                          <td className="export-doc-cell-sub px-[var(--cell-px)] py-[var(--cell-py)] text-center font-bold">
+                            {row.total}
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="export-doc-total">
+                        <td className="px-3 py-[var(--cell-py)] font-bold">
+                          계
+                        </td>
+                        {colTotals.map((val, idx) => (
+                          <td key={idx} className="px-[var(--cell-px)] py-[var(--cell-py)] text-center">
+                            {val}
+                          </td>
+                        ))}
+                        <td className="px-[var(--cell-px)] py-[var(--cell-py)] text-center">
+                          {grandTotal}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
         )}
 
