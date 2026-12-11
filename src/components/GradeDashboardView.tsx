@@ -357,7 +357,7 @@ export function GradeDashboardView({
   const fsMenuRef = useRef<HTMLDivElement | null>(null);
   const [fullscreenUnassignedOpen, setFullscreenUnassignedOpen] = useState(true);
   const [fullscreenTagsOpen, setFullscreenTagsOpen] = useState(false);
-  const [fullscreenShowAcademicLevel, setFullscreenShowAcademicLevel] = useState(false);
+  const [fullscreenShowAcademicLevel, setFullscreenShowAcademicLevel] = useState(true);
   const [fullscreenMode, setFullscreenMode] = useState<FullscreenDisplayMode>(() =>
     loadSavedFullscreenMode(),
   );
@@ -1367,7 +1367,7 @@ export function GradeDashboardView({
     boardColumnsMode !== 'auto' ||
     !showOriginBadge ||
     !showDetails ||
-    fullscreenShowAcademicLevel;
+    (isFullscreen && isAcademicEnabled && !fullscreenShowAcademicLevel);
   const handleResetFilters = () => {
     setSearchQuery('');
     setOriginClassFilter(0);
